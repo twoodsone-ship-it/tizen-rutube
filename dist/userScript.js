@@ -17,7 +17,8 @@
     { id: '6', name: 'Музыка', icon: '🎵' },
     { id: '16', name: 'Спорт', icon: '⚽' },
     { id: '8', name: 'Новости', icon: '📰' },
-    { id: '22', name: 'Видеоигры', icon: '🎮' }
+    { id: '22', name: 'Видеоигры', icon: '🎮' },
+    { id: 'exit', name: 'Выход', icon: '🚪' }
   ];
 
   var KB_RU = [
@@ -585,7 +586,22 @@
     renderGrid();
   }
 
+  function exitApp() {
+    try {
+      if (window.tizen && window.tizen.application) {
+        window.tizen.application.getCurrentApplication().exit();
+        return;
+      }
+    } catch (e) {}
+    try { window.close(); } catch (e) {}
+    try { window.history.back(); } catch (e) {}
+  }
+
   function handleSidebarKey(code) {
+    if (code === 10009 || code === 27 || code === 8) {
+      exitApp();
+      return;
+    }
     if (code === 38) {
       if (state.sidebarIndex > 0) state.sidebarIndex--;
     } else if (code === 40) {
@@ -595,6 +611,10 @@
       else if (state.videos.length > 0) state.focusZone = 'grid';
     } else if (code === 13) {
       var cat = CATEGORIES[state.sidebarIndex];
+      if (cat.id === 'exit') {
+        exitApp();
+        return;
+      }
       loadCategory(cat.id, 1, true);
       if (cat.id === 'search') state.focusZone = 'keyboard';
       else if (state.videos.length > 0) state.focusZone = 'grid';
@@ -646,7 +666,10 @@
 
   document.addEventListener('keydown', function (e) {
     var code = e.keyCode;
-    if (code === 37 || code === 38 || code === 39 || code === 40 || code === 13 || code === 10009 || code === 27 || code === 8) {
+    var isBack = (code === 10009 || code === 27 || code === 8);
+    if (code === 37 || code === 38 || code === 39 || code === 40 || code === 13) {
+      e.preventDefault();
+    } else if (isBack && state.focusZone !== 'sidebar') {
       e.preventDefault();
     }
     if (state.focusZone === 'player') handlePlayerKey(code);

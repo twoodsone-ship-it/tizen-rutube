@@ -1,7 +1,7 @@
 {
   "name": "tizen-rutube",
   "appName": "TizenRuTube",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Ad-free RuTube TV client module for TizenBrew",
   "packageType": "mods",
   "websiteURL": "https://rutube.ru/",
