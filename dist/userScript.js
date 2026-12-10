@@ -37,8 +37,8 @@
   ];
 
   var state = {
-    focusZone: 'sidebar', // 'sidebar' | 'grid' | 'keyboard' | 'player'
-    sidebarIndex: 2, // default Фильмы
+    focusZone: 'grid', // 'sidebar' | 'grid' | 'keyboard' | 'player'
+    sidebarIndex: 2,
     activeCategory: '4',
     gridIndex: 0,
     videos: [],
@@ -80,6 +80,7 @@
 
   function formatDuration(sec) {
     sec = parseInt(sec, 10) || 0;
+    if (sec <= 0) return '';
     var h = Math.floor(sec / 3600);
     var m = Math.floor((sec % 3600) / 60);
     var s = sec % 60;
@@ -109,55 +110,79 @@
   function injectStyles() {
     var css = [
       '* { box-sizing: border-box; margin: 0; padding: 0; }',
-      'html, body { width: 100%; height: 100%; background: #0f1117; color: #f1f5f9; font-family: Arial, sans-serif; overflow: hidden; }',
-      '#tr-root { display: flex; width: 100vw; height: 100vh; background: #0f1117; }',
-      '#tr-sidebar { width: 290px; background: #161922; border-right: 1px solid #262b38; display: flex; flex-direction: column; padding: 20px 14px; overflow-y: auto; flex-shrink: 0; }',
-      '#tr-logo { font-size: 26px; font-weight: 700; color: #38bdf8; padding: 8px 14px 20px; letter-spacing: 0.5px; }',
-      '#tr-logo span { color: #f8fafc; }',
-      '.tr-nav-item { display: flex; align-items: center; gap: 14px; padding: 13px 16px; margin-bottom: 6px; border-radius: 10px; font-size: 20px; color: #cbd5e1; border: 3px solid transparent; transition: background 0.12s; }',
-      '.tr-nav-item.active { background: #1e293b; color: #ffffff; font-weight: 600; }',
-      '.tr-nav-item.focused { border-color: #38bdf8; background: #0ea5e933; color: #ffffff; }',
-      '#tr-main { flex: 1; display: flex; flex-direction: column; padding: 24px 30px; overflow: hidden; }',
-      '#tr-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; flex-shrink: 0; }',
-      '#tr-title { font-size: 28px; font-weight: 700; color: #f8fafc; }',
-      '#tr-status { font-size: 18px; color: #94a3b8; }',
-      '#tr-search-panel { display: none; flex-direction: column; gap: 12px; margin-bottom: 18px; background: #161922; padding: 16px; border-radius: 12px; border: 1px solid #262b38; flex-shrink: 0; }',
+      'html, body { width: 100%; height: 100%; background: #0b0e14 !important; color: #f8fafc !important; font-family: Arial, Helvetica, sans-serif !important; overflow: hidden !important; font-size: 16px !important; }',
+      '#tr-root { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; z-index: 999990; display: flex; flex-direction: row; background: #0b0e14; }',
+      '#tr-sidebar { width: 310px; min-width: 310px; height: 100%; background: #121722; border-right: 2px solid #232b3d; display: flex; flex-direction: column; padding: 26px 16px; overflow-y: auto; flex-shrink: 0; }',
+      '#tr-logo { font-size: 30px; font-weight: 800; color: #38bdf8; padding: 4px 14px 24px; letter-spacing: 0.5px; flex-shrink: 0; }',
+      '#tr-logo span { color: #ffffff; }',
+      '#tr-nav { display: flex; flex-direction: column; flex: 1; }',
+      '.tr-nav-item { display: flex; flex-direction: row; align-items: center; padding: 14px 18px; margin-bottom: 8px; border-radius: 12px; font-size: 23px; color: #cbd5e1; border: 3px solid transparent; flex-shrink: 0; }',
+      '.tr-nav-item .tr-nav-ico { margin-right: 14px; font-size: 24px; width: 32px; text-align: center; }',
+      '.tr-nav-item.active { background: #1e293b; color: #ffffff; font-weight: 700; }',
+      '.tr-nav-item.focused { border-color: #38bdf8; background: #0284c7; color: #ffffff; font-weight: 700; }',
+      '#tr-main { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; padding: 26px 34px 16px; overflow: hidden; }',
+      '#tr-header { display: flex; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-shrink: 0; }',
+      '#tr-title { font-size: 34px; font-weight: 800; color: #ffffff; }',
+      '#tr-status { font-size: 21px; color: #94a3b8; font-weight: 600; }',
+      '#tr-search-panel { display: none; flex-direction: column; margin-bottom: 20px; background: #121722; padding: 18px; border-radius: 14px; border: 2px solid #232b3d; flex-shrink: 0; }',
       '#tr-search-panel.visible { display: flex; }',
-      '#tr-search-box { font-size: 24px; padding: 10px 16px; background: #0f1117; border: 2px solid #334155; border-radius: 8px; color: #fff; min-height: 48px; }',
-      '#tr-kb { display: flex; flex-direction: column; gap: 6px; }',
-      '.tr-kb-row { display: flex; gap: 6px; }',
-      '.tr-kb-key { flex: 1; text-align: center; padding: 10px 4px; background: #1e293b; border-radius: 6px; font-size: 19px; color: #e2e8f0; border: 3px solid transparent; }',
+      '#tr-search-box { font-size: 26px; padding: 12px 18px; background: #0b0e14; border: 2px solid #334155; border-radius: 10px; color: #fff; min-height: 54px; margin-bottom: 14px; }',
+      '#tr-kb { display: flex; flex-direction: column; }',
+      '.tr-kb-row { display: flex; flex-direction: row; margin-bottom: 8px; }',
+      '.tr-kb-row:last-child { margin-bottom: 0; }',
+      '.tr-kb-key { flex: 1; text-align: center; padding: 11px 4px; margin-right: 8px; background: #1e293b; border-radius: 8px; font-size: 22px; color: #f1f5f9; border: 3px solid transparent; }',
+      '.tr-kb-key:last-child { margin-right: 0; }',
       '.tr-kb-key.wide { flex: 2.5; }',
-      '.tr-kb-key.focused { border-color: #38bdf8; background: #0284c7; color: #fff; font-weight: 700; }',
-      '#tr-grid { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; overflow-y: auto; padding: 6px 6px 40px; align-content: start; }',
-      '.tr-card { background: #161922; border-radius: 12px; overflow: hidden; border: 4px solid transparent; display: flex; flex-direction: column; }',
-      '.tr-card.focused { border-color: #38bdf8; transform: scale(1.03); background: #1e2433; }',
-      '.tr-thumb-wrap { position: relative; width: 100%; padding-top: 56.25%; background: #090b10; }',
-      '.tr-thumb { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }',
-      '.tr-dur { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,0.82); color: #fff; padding: 3px 7px; border-radius: 5px; font-size: 14px; font-weight: 700; }',
-      '.tr-card-body { padding: 12px; display: flex; flex-direction: column; gap: 6px; }',
-      '.tr-card-title { font-size: 17px; line-height: 1.3; font-weight: 600; color: #f8fafc; height: 44px; overflow: hidden; }',
-      '.tr-card-meta { font-size: 14px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
-      '#tr-player-wrap { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: #000; z-index: 9999; display: none; }',
+      '.tr-kb-key.focused { border-color: #ffffff; background: #0284c7; color: #fff; font-weight: 800; }',
+      '#tr-grid { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-gap: 24px; overflow-y: auto; padding: 8px 8px 40px; align-content: start; }',
+      '.tr-card { background: #151b28; border-radius: 14px; overflow: hidden; border: 4px solid #1e2638; display: flex; flex-direction: column; flex-shrink: 0; }',
+      '.tr-card.focused { border-color: #38bdf8; background: #1e293b; box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.35); }',
+      '.tr-thumb-wrap { position: relative; width: 100%; height: 0; padding-bottom: 56.25%; background: #05070a; flex-shrink: 0; overflow: hidden; }',
+      '.tr-thumb { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block; }',
+      '.tr-dur { position: absolute; right: 10px; bottom: 10px; background: rgba(0, 0, 0, 0.88); color: #ffffff; padding: 4px 10px; border-radius: 6px; font-size: 18px; font-weight: 800; letter-spacing: 0.4px; border: 1px solid rgba(255,255,255,0.2); }',
+      '.tr-card-body { padding: 14px 16px 16px; display: flex; flex-direction: column; flex-shrink: 0; background: #151b28; }',
+      '.tr-card.focused .tr-card-body { background: #1e293b; }',
+      '.tr-card-title { font-size: 21px; line-height: 1.32; font-weight: 700; color: #ffffff; height: 56px; overflow: hidden; margin-bottom: 8px; }',
+      '.tr-card-meta { font-size: 17px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '#tr-footer { padding-top: 10px; border-top: 1px solid #1e2638; font-size: 18px; color: #94a3b8; display: flex; justify-content: space-between; flex-shrink: 0; }',
+      '#tr-player-wrap { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; background: #000; z-index: 999999; display: none; }',
       '#tr-player-wrap.visible { display: block; }',
-      '#tr-video { width: 100%; height: 100%; background: #000; }',
-      '#tr-osd { position: absolute; left: 0; right: 0; bottom: 0; padding: 30px 44px; background: linear-gradient(transparent, rgba(0,0,0,0.88)); color: #fff; transition: opacity 0.2s; opacity: 0; }',
+      '#tr-video { width: 100%; height: 100%; background: #000; display: block; }',
+      '#tr-osd { position: absolute; left: 0; right: 0; bottom: 0; padding: 34px 48px; background: linear-gradient(transparent, rgba(0,0,0,0.92)); color: #fff; opacity: 0; transition: opacity 0.2s; }',
       '#tr-osd.visible { opacity: 1; }',
-      '#tr-osd-title { font-size: 26px; font-weight: 700; margin-bottom: 14px; }',
-      '#tr-progress-bg { width: 100%; height: 8px; background: rgba(255,255,255,0.25); border-radius: 4px; overflow: hidden; margin-bottom: 12px; }',
+      '#tr-osd-title { font-size: 30px; font-weight: 800; margin-bottom: 16px; }',
+      '#tr-progress-bg { width: 100%; height: 10px; background: rgba(255,255,255,0.25); border-radius: 5px; overflow: hidden; margin-bottom: 14px; }',
       '#tr-progress-fill { height: 100%; width: 0%; background: #38bdf8; }',
-      '#tr-osd-row { display: flex; justify-content: space-between; font-size: 19px; color: #e2e8f0; }',
-      '#tr-toast { position: fixed; top: 28px; right: 36px; background: rgba(15, 23, 42, 0.94); border: 2px solid #38bdf8; color: #fff; padding: 12px 20px; border-radius: 10px; font-size: 19px; z-index: 10000; display: none; }'
+      '#tr-osd-row { display: flex; flex-direction: row; justify-content: space-between; font-size: 22px; color: #e2e8f0; }',
+      '#tr-toast { position: fixed; top: 30px; right: 40px; background: rgba(15, 23, 42, 0.96); border: 3px solid #38bdf8; color: #fff; padding: 14px 24px; border-radius: 12px; font-size: 22px; font-weight: 700; z-index: 1000000; display: none; }'
     ].join('\n');
 
     var style = document.createElement('style');
+    style.id = 'tr-styles';
     style.textContent = css;
     document.head.appendChild(style);
   }
 
+  function keepRootClean() {
+    var obs = new MutationObserver(function () {
+      var children = document.body ? document.body.children : [];
+      for (var i = children.length - 1; i >= 0; i--) {
+        var el = children[i];
+        if (el.id !== 'tr-root') {
+          try { el.parentNode.removeChild(el); } catch (e) {}
+        }
+      }
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true });
+      setTimeout(function () { obs.disconnect(); }, 8000);
+    }
+  }
+
   function buildUI() {
     try { window.stop(); } catch (e) {}
-    document.head.innerHTML = '<meta charset="utf-8"><title>TizenRuTube</title>';
+
+    document.head.innerHTML = '<meta charset="utf-8"><meta name="viewport" content="width=1920, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"><title>TizenRuTube</title>';
     document.body.innerHTML = '';
     injectStyles();
 
@@ -178,6 +203,11 @@
       '    <div id="tr-kb"></div>',
       '  </div>',
       '  <div id="tr-grid"></div>',
+      '  <div id="tr-footer">',
+      '    <span>◀ Меню / Назад</span>',
+      '    <span>OK: Смотреть видео</span>',
+      '    <span>▲▼◀▶ Навигация</span>',
+      '  </div>',
       '</div>',
       '<div id="tr-player-wrap">',
       '  <video id="tr-video" autoplay playsinline></video>',
@@ -194,6 +224,7 @@
     ].join('');
 
     document.body.appendChild(root);
+    keepRootClean();
 
     var videoEl = document.getElementById('tr-video');
     videoEl.addEventListener('timeupdate', updateOsdProgress);
@@ -218,6 +249,7 @@
 
   function renderSidebar() {
     var nav = document.getElementById('tr-nav');
+    if (!nav) return;
     nav.innerHTML = '';
     for (var i = 0; i < CATEGORIES.length; i++) {
       var c = CATEGORIES[i];
@@ -225,7 +257,7 @@
       item.className = 'tr-nav-item' +
         (state.activeCategory === c.id ? ' active' : '') +
         (state.focusZone === 'sidebar' && state.sidebarIndex === i ? ' focused' : '');
-      item.innerHTML = '<span>' + c.icon + '</span><span>' + escHtml(c.name) + '</span>';
+      item.innerHTML = '<span class="tr-nav-ico">' + c.icon + '</span><span>' + escHtml(c.name) + '</span>';
       nav.appendChild(item);
       if (state.focusZone === 'sidebar' && state.sidebarIndex === i) {
         item.scrollIntoView({ block: 'nearest' });
@@ -235,6 +267,7 @@
 
   function renderKeyboard() {
     var kb = document.getElementById('tr-kb');
+    if (!kb) return;
     var layout = state.kbLang === 'RU' ? KB_RU : KB_EN;
     kb.innerHTML = '';
     for (var r = 0; r < layout.length; r++) {
@@ -253,15 +286,18 @@
       kb.appendChild(rowEl);
     }
     var box = document.getElementById('tr-search-box');
-    box.textContent = state.searchQuery ? state.searchQuery : 'Введите запрос...';
-    box.style.color = state.searchQuery ? '#ffffff' : '#64748b';
+    if (box) {
+      box.textContent = state.searchQuery ? state.searchQuery : 'Введите запрос...';
+      box.style.color = state.searchQuery ? '#ffffff' : '#64748b';
+    }
   }
 
   function renderGrid() {
     var grid = document.getElementById('tr-grid');
+    if (!grid) return;
     grid.innerHTML = '';
     if (!state.videos.length && !state.loading) {
-      grid.innerHTML = '<div style="grid-column:1/-1;font-size:22px;color:#94a3b8;padding:20px;">Ничего не найдено</div>';
+      grid.innerHTML = '<div style="grid-column:1/-1;font-size:24px;color:#94a3b8;padding:20px;">Ничего не найдено</div>';
       return;
     }
     for (var i = 0; i < state.videos.length; i++) {
@@ -269,15 +305,17 @@
       var card = document.createElement('div');
       card.className = 'tr-card' + (state.focusZone === 'grid' && state.gridIndex === i ? ' focused' : '');
       var authorName = v.author && v.author.name ? v.author.name : 'RuTube';
+      var durText = formatDuration(v.duration);
+      var metaLine = durText ? authorName + '  •  ' + durText : authorName;
       var thumb = v.thumbnail_url || '';
       card.innerHTML = [
         '<div class="tr-thumb-wrap">',
         '  <img class="tr-thumb" src="' + escHtml(thumb) + '" alt="">',
-        '  <div class="tr-dur">' + formatDuration(v.duration) + '</div>',
+        (durText ? '  <div class="tr-dur">' + durText + '</div>' : ''),
         '</div>',
         '<div class="tr-card-body">',
-        '  <div class="tr-card-title">' + escHtml(v.title) + '</div>',
-        '  <div class="tr-card-meta">' + escHtml(authorName) + '</div>',
+        '  <div class="tr-card-title">' + escHtml(v.title || 'Без названия') + '</div>',
+        '  <div class="tr-card-meta">' + escHtml(metaLine) + '</div>',
         '</div>'
       ].join('');
       grid.appendChild(card);
@@ -295,11 +333,14 @@
   function loadCategory(catId, page, reset) {
     state.activeCategory = catId;
     var catObj = CATEGORIES.filter(function (c) { return c.id === catId; })[0];
-    document.getElementById('tr-title').textContent = catObj ? catObj.name : 'RuTube';
+    var titleEl = document.getElementById('tr-title');
+    if (titleEl) titleEl.textContent = catObj ? catObj.name : 'RuTube';
 
     var sp = document.getElementById('tr-search-panel');
-    if (catId === 'search') sp.classList.add('visible');
-    else sp.classList.remove('visible');
+    if (sp) {
+      if (catId === 'search') sp.classList.add('visible');
+      else sp.classList.remove('visible');
+    }
 
     if (catId === 'history') {
       state.videos = state.history.slice();
@@ -504,22 +545,22 @@
       renderKeyboard();
       return;
     }
-    if (code === 38) { // Up
+    if (code === 38) {
       if (state.kbRow > 0) {
         state.kbRow--;
         state.kbCol = Math.min(state.kbCol, layout[state.kbRow].length - 1);
       }
-    } else if (code === 40) { // Down
+    } else if (code === 40) {
       if (state.kbRow < layout.length - 1) {
         state.kbRow++;
         state.kbCol = Math.min(state.kbCol, layout[state.kbRow].length - 1);
       } else if (state.videos.length > 0) {
         state.focusZone = 'grid';
       }
-    } else if (code === 37) { // Left
+    } else if (code === 37) {
       if (state.kbCol > 0) state.kbCol--;
       else state.focusZone = 'sidebar';
-    } else if (code === 39) { // Right
+    } else if (code === 39) {
       if (state.kbCol < layout[state.kbRow].length - 1) state.kbCol++;
     } else if (code === 13) {
       var key = layout[state.kbRow][state.kbCol];
@@ -564,31 +605,31 @@
   }
 
   function handleGridKey(code) {
-    var cols = 4;
+    var cols = 3;
     if (code === 10009 || code === 27 || code === 8) {
       state.focusZone = 'sidebar';
       renderSidebar();
       renderGrid();
       return;
     }
-    if (code === 37) { // Left
+    if (code === 37) {
       if (state.gridIndex % cols === 0) {
         state.focusZone = 'sidebar';
       } else {
         state.gridIndex--;
       }
-    } else if (code === 39) { // Right
+    } else if (code === 39) {
       if (state.gridIndex + 1 < state.videos.length) state.gridIndex++;
-    } else if (code === 38) { // Up
+    } else if (code === 38) {
       if (state.gridIndex - cols >= 0) {
         state.gridIndex -= cols;
       } else if (state.activeCategory === 'search') {
         state.focusZone = 'keyboard';
       }
-    } else if (code === 40) { // Down
+    } else if (code === 40) {
       if (state.gridIndex + cols < state.videos.length) {
         state.gridIndex += cols;
-        if (state.hasNext && state.gridIndex >= state.videos.length - 8) {
+        if (state.hasNext && state.gridIndex >= state.videos.length - 6) {
           loadCategory(state.activeCategory, state.page + 1, false);
         }
       } else if (state.hasNext) {
