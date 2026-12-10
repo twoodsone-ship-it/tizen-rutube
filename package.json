@@ -1,10 +1,10 @@
 {
   "name": "tizen-rutube",
   "appName": "TizenRuTube",
-  "version": "1.0.2",
-  "description": "Ad-free RuTube TV client module for TizenBrew",
+  "version": "2.0.0",
+  "description": "RuTube без рекламы для Samsung Smart TV (TizenBrew)",
   "packageType": "mods",
-  "websiteURL": "https://rutube.ru/",
+  "websiteURL": "https://rutube.ru/robots.txt",
   "main": "dist/userScript.js",
   "keys": [
     "MediaPlayPause",
@@ -12,7 +12,13 @@
     "MediaPause",
     "MediaStop",
     "MediaFastForward",
-    "MediaRewind"
+    "MediaRewind",
+    "MediaTrackNext",
+    "MediaTrackPrevious",
+    "ColorF0Red",
+    "ColorF1Green",
+    "ColorF2Yellow",
+    "ColorF3Blue"
   ],
   "license": "MIT"
 }

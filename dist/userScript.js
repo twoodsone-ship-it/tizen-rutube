@@ -1,24 +1,34 @@
 (function () {
   'use strict';
 
+  if (window !== window.top) return;
   if (window.__TIZEN_RUTUBE_LOADED__) return;
   window.__TIZEN_RUTUBE_LOADED__ = true;
 
   var CATEGORIES = [
-    { id: 'search', name: 'Поиск', icon: '🔍' },
-    { id: 'history', name: 'История', icon: '🕒' },
-    { id: '4', name: 'Фильмы', icon: '🎬' },
-    { id: '5', name: 'Сериалы', icon: '📺' },
-    { id: '7', name: 'Мультфильмы', icon: '🧸' },
-    { id: '42', name: 'Детям', icon: '🎈' },
-    { id: '57', name: 'Развлечения', icon: '✨' },
-    { id: '43', name: 'Телепередачи', icon: '📡' },
-    { id: '19', name: 'Юмор', icon: '😂' },
-    { id: '6', name: 'Музыка', icon: '🎵' },
-    { id: '16', name: 'Спорт', icon: '⚽' },
-    { id: '8', name: 'Новости', icon: '📰' },
-    { id: '22', name: 'Видеоигры', icon: '🎮' },
-    { id: 'exit', name: 'Выход', icon: '🚪' }
+    { id: 'top', name: 'В топе', icon: '🔥', url: 'https://rutube.ru/api/tags/video/6716/?sort=tagged_d&show_hidden_videos=False' },
+    { id: 'search', name: 'Поиск', icon: '🔍', url: null },
+    { id: 'history', name: 'История', icon: '🕒', url: null },
+    { id: 'live', name: 'Прямой эфир (ТВ)', icon: '📡', url: 'https://rutube.ru/api/tags/video/5979/?sort=tagged_d&show_hidden_videos=False' },
+    { id: 'movies', name: 'Фильмы', icon: '🎬', url: 'https://rutube.ru/api/tags/video/7487/?sort=tagged_d&show_hidden_videos=False' },
+    { id: 'serials', name: 'Сериалы', icon: '🎞️', url: 'https://rutube.ru/api/video/category/5/?show_hidden_videos=False' },
+    { id: 'cartoons', name: 'Мультфильмы', icon: '🧸', url: 'https://rutube.ru/api/tags/video/1365296/?sort=tagged_d&show_hidden_videos=False' },
+    { id: 'kids', name: 'Детям', icon: '🎈', url: 'https://rutube.ru/api/tags/video/7397/?show_hidden_videos=False' },
+    { id: 'tvshows', name: 'Телешоу', icon: '📺', url: 'https://rutube.ru/api/tags/video/6051/?show_hidden_videos=False' },
+    { id: 'humor', name: 'Юмор', icon: '😂', url: 'https://rutube.ru/api/video/category/19/?show_hidden_videos=False' },
+    { id: 'music', name: 'Музыка', icon: '🎵', url: 'https://rutube.ru/api/tags/video/84/?show_hidden_videos=False' },
+    { id: 'sport', name: 'Спорт', icon: '⚽', url: 'https://rutube.ru/api/tags/video/6148/?show_hidden_videos=False' },
+    { id: 'news', name: 'Новости', icon: '📰', url: 'https://rutube.ru/api/tags/video/6740/?show_hidden_videos=False' },
+    { id: 'games', name: 'Видеоигры', icon: '🎮', url: 'https://rutube.ru/api/tags/video/6043/?show_hidden_videos=False' },
+    { id: 'exit', name: 'Выход', icon: '🚪', url: null }
+  ];
+
+  var QUICK_CHIPS = [
+    'Маша и Медведь',
+    'Три кота',
+    'Комедии',
+    'Советские фильмы',
+    'Новости'
   ];
 
   var KB_RU = [
@@ -37,10 +47,21 @@
     ['RU','ПРОБЕЛ','ОЧИСТИТЬ','ИСКАТЬ']
   ];
 
+  var SPEEDS = [1, 1.25, 1.5, 2];
+
+  var EXIT_OPTIONS = [
+    { id: 'tizenbrew', label: 'В меню TizenBrew' },
+    { id: 'close', label: 'Закрыть приложение' },
+    { id: 'cancel', label: 'Отмена' }
+  ];
+
   var state = {
-    focusZone: 'grid', // 'sidebar' | 'grid' | 'keyboard' | 'player'
-    sidebarIndex: 2,
-    activeCategory: '4',
+    focusZone: 'grid', // 'sidebar' | 'grid' | 'keyboard' | 'player' | 'exitModal'
+    prevFocusZone: 'sidebar',
+    sidebarIndex: 0,
+    activeCategory: 'top',
+    channelId: null,
+    channelName: '',
     gridIndex: 0,
     videos: [],
     page: 1,
@@ -48,20 +69,38 @@
     loading: false,
     searchQuery: '',
     kbLang: 'RU',
-    kbRow: 0,
+    kbRow: 0, // 0 = quick chips, 1..5 = KB rows
     kbCol: 0,
+    kbCollapsed: false,
     hls: null,
     currentVideo: null,
+    currentIsLive: false,
     osdTimer: null,
+    osdFocused: false,
+    osdBtnIndex: 0,
     qualityList: [],
     currentLevel: -1,
-    history: []
+    speedIndex: 0,
+    seekStepTs: 0,
+    seekAccelCount: 0,
+    lastPosSaveTs: 0,
+    lastBackTs: 0,
+    exitModalIndex: 0,
+    history: [],
+    positions: {},
+    clockTimer: null
   };
 
-  try {
-    var savedHist = localStorage.getItem('tizen_rutube_history');
-    if (savedHist) state.history = JSON.parse(savedHist);
-  } catch (e) {}
+  function loadStorage() {
+    try {
+      var h = localStorage.getItem('tizen_rutube_history');
+      if (h) state.history = JSON.parse(h) || [];
+    } catch (e) {}
+    try {
+      var p = localStorage.getItem('tizen_rutube_positions');
+      if (p) state.positions = JSON.parse(p) || {};
+    } catch (e2) {}
+  }
 
   function saveHistory(video) {
     try {
@@ -71,12 +110,59 @@
         title: video.title,
         thumbnail_url: video.thumbnail_url,
         duration: video.duration,
-        author: video.author
+        hits: video.hits,
+        created_ts: video.created_ts,
+        publication_ts: video.publication_ts,
+        is_livestream: Boolean(video.is_livestream),
+        pg_rating: video.pg_rating || null,
+        author: video.author || null
       });
-      if (list.length > 40) list = list.slice(0, 40);
+      if (list.length > 60) list = list.slice(0, 60);
       state.history = list;
       localStorage.setItem('tizen_rutube_history', JSON.stringify(list));
     } catch (e) {}
+  }
+
+  function getSavedPosition(videoId) {
+    if (!videoId || !state.positions) return null;
+    return state.positions[videoId] || null;
+  }
+
+  function setSavedPosition(videoId, pos, dur) {
+    if (!videoId || !dur || isNaN(dur) || dur < 60) return;
+    try {
+      if (pos > dur - 20 || pos < 5) {
+        delete state.positions[videoId];
+      } else {
+        state.positions[videoId] = {
+          pos: Math.floor(pos),
+          dur: Math.floor(dur),
+          ts: Date.now()
+        };
+      }
+      var keys = Object.keys(state.positions);
+      if (keys.length > 100) {
+        keys.sort(function (a, b) {
+          return (state.positions[a].ts || 0) - (state.positions[b].ts || 0);
+        });
+        while (keys.length > 100) {
+          var oldest = keys.shift();
+          delete state.positions[oldest];
+        }
+      }
+      localStorage.setItem('tizen_rutube_positions', JSON.stringify(state.positions));
+    } catch (e) {}
+  }
+
+  function applyRootScale() {
+    var w = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 1920;
+    if (w < 640) w = 1920;
+    var rootPx = w / 120;
+    try {
+      document.documentElement.style.setProperty('font-size', rootPx + 'px', 'important');
+    } catch (e) {
+      document.documentElement.style.fontSize = rootPx + 'px';
+    }
   }
 
   function formatDuration(sec) {
@@ -85,9 +171,33 @@
     var h = Math.floor(sec / 3600);
     var m = Math.floor((sec % 3600) / 60);
     var s = sec % 60;
-    var mm = m < 10 && h > 0 ? '0' + m : '' + m;
+    var mm = (h > 0 && m < 10) ? '0' + m : '' + m;
     var ss = s < 10 ? '0' + s : '' + s;
     return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+  }
+
+  function formatDurationVerbose(sec) {
+    sec = parseInt(sec, 10) || 0;
+    if (sec <= 0) return '';
+    var h = Math.floor(sec / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    if (h > 0) return h + ' ч ' + m + ' мин (' + formatDuration(sec) + ')';
+    return formatDuration(sec);
+  }
+
+  function formatViews(hits) {
+    var n = parseInt(hits, 10) || 0;
+    if (n <= 0) return '';
+    if (n >= 1000000) return (n / 1000000).toFixed(1).replace('.0', '') + ' млн просм.';
+    if (n >= 1000) return Math.round(n / 1000) + ' тыс. просм.';
+    return n + ' просм.';
+  }
+
+  function formatDate(ts) {
+    if (!ts) return '';
+    var m = String(ts).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return '';
+    return m[3] + '.' + m[2] + '.' + m[1];
   }
 
   function escHtml(str) {
@@ -99,9 +209,42 @@
       .replace(/"/g, '&quot;');
   }
 
+  function buildPageUrl(baseUrl, page) {
+    var sep = baseUrl.indexOf('?') !== -1 ? '&' : '?';
+    return baseUrl + sep + 'page=' + page + '&limit=24';
+  }
+
+  function findCategory(id) {
+    for (var i = 0; i < CATEGORIES.length; i++) {
+      if (CATEGORIES[i].id === id) return CATEGORIES[i];
+    }
+    return null;
+  }
+
+  function ensureVisible(container, el) {
+    if (!container || !el) return;
+    var cTop = container.scrollTop;
+    var cHeight = container.clientHeight;
+    var elTop = el.offsetTop - container.offsetTop;
+    var elBottom = elTop + el.offsetHeight;
+    var pad = Math.round(cHeight * 0.04);
+    if (elTop < cTop + pad) {
+      container.scrollTop = Math.max(0, elTop - pad);
+    } else if (elBottom > cTop + cHeight - pad) {
+      container.scrollTop = elBottom - cHeight + pad;
+    }
+  }
+
   function loadHlsScript(cb) {
     if (window.Hls) return cb();
+    var existing = document.getElementById('tr-hls-script');
+    if (existing) {
+      existing.addEventListener('load', cb);
+      existing.addEventListener('error', cb);
+      return;
+    }
     var s = document.createElement('script');
+    s.id = 'tr-hls-script';
     s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.4.12/dist/hls.min.js';
     s.onload = cb;
     s.onerror = cb;
@@ -111,51 +254,84 @@
   function injectStyles() {
     var css = [
       '* { box-sizing: border-box; margin: 0; padding: 0; }',
-      'html, body { width: 100%; height: 100%; background: #0b0e14 !important; color: #f8fafc !important; font-family: Arial, Helvetica, sans-serif !important; overflow: hidden !important; font-size: 16px !important; }',
-      '#tr-root { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; z-index: 999990; display: flex; flex-direction: row; background: #0b0e14; }',
-      '#tr-sidebar { width: 310px; min-width: 310px; height: 100%; background: #121722; border-right: 2px solid #232b3d; display: flex; flex-direction: column; padding: 26px 16px; overflow-y: auto; flex-shrink: 0; }',
-      '#tr-logo { font-size: 30px; font-weight: 800; color: #38bdf8; padding: 4px 14px 24px; letter-spacing: 0.5px; flex-shrink: 0; }',
+      'html, body { width: 100%; height: 100%; background: #090d16 !important; color: #f8fafc !important; font-family: Arial, Helvetica, sans-serif !important; overflow: hidden !important; }',
+      '#tr-root { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; z-index: 999990; display: flex; flex-direction: row; background: #090d16; }',
+      '#tr-sidebar { width: 19.5rem; min-width: 19.5rem; height: 100%; background: #101624; border-right: 0.125rem solid #1e293b; display: flex; flex-direction: column; padding: 1.4rem 1rem; flex-shrink: 0; overflow: hidden; }',
+      '#tr-brand { display: flex; flex-direction: row; align-items: center; justify-content: space-between; padding: 0.2rem 0.75rem 1.1rem; flex-shrink: 0; }',
+      '#tr-logo { font-size: 1.85rem; font-weight: 800; color: #38bdf8; letter-spacing: 0.02rem; }',
       '#tr-logo span { color: #ffffff; }',
-      '#tr-nav { display: flex; flex-direction: column; flex: 1; }',
-      '.tr-nav-item { display: flex; flex-direction: row; align-items: center; padding: 14px 18px; margin-bottom: 8px; border-radius: 12px; font-size: 23px; color: #cbd5e1; border: 3px solid transparent; flex-shrink: 0; }',
-      '.tr-nav-item .tr-nav-ico { margin-right: 14px; font-size: 24px; width: 32px; text-align: center; }',
+      '#tr-clock { font-size: 1.15rem; font-weight: 700; color: #94a3b8; }',
+      '#tr-nav { display: flex; flex-direction: column; flex: 1; overflow-y: auto; padding-right: 0.25rem; }',
+      '.tr-nav-item { display: flex; flex-direction: row; align-items: center; padding: 0.72rem 0.95rem; margin-bottom: 0.35rem; border-radius: 0.7rem; font-size: 1.3rem; color: #cbd5e1; border: 0.2rem solid transparent; flex-shrink: 0; }',
+      '.tr-nav-ico { margin-right: 0.8rem; font-size: 1.35rem; width: 1.9rem; text-align: center; flex-shrink: 0; }',
       '.tr-nav-item.active { background: #1e293b; color: #ffffff; font-weight: 700; }',
-      '.tr-nav-item.focused { border-color: #38bdf8; background: #0284c7; color: #ffffff; font-weight: 700; }',
-      '#tr-main { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; padding: 26px 34px 16px; overflow: hidden; }',
-      '#tr-header { display: flex; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 20px; flex-shrink: 0; }',
-      '#tr-title { font-size: 34px; font-weight: 800; color: #ffffff; }',
-      '#tr-status { font-size: 21px; color: #94a3b8; font-weight: 600; }',
-      '#tr-search-panel { display: none; flex-direction: column; margin-bottom: 20px; background: #121722; padding: 18px; border-radius: 14px; border: 2px solid #232b3d; flex-shrink: 0; }',
+      '.tr-nav-item.focused { border-color: #38bdf8; background: #0284c7; color: #ffffff; font-weight: 800; }',
+      '#tr-main { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; padding: 1.4rem 2rem 0.9rem; overflow: hidden; }',
+      '#tr-header { display: flex; flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 0.85rem; flex-shrink: 0; }',
+      '#tr-title { font-size: 2.1rem; font-weight: 800; color: #ffffff; }',
+      '#tr-status { font-size: 1.2rem; color: #94a3b8; font-weight: 600; }',
+      '#tr-info-bar { background: #111827; border: 0.125rem solid #1f2937; border-left: 0.35rem solid #38bdf8; border-radius: 0.75rem; padding: 0.8rem 1.15rem; margin-bottom: 0.95rem; flex-shrink: 0; min-height: 5.2rem; display: flex; flex-direction: column; justify-content: center; }',
+      '#tr-info-title { font-size: 1.45rem; font-weight: 800; color: #ffffff; line-height: 1.28; margin-bottom: 0.35rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }',
+      '#tr-info-meta { font-size: 1.1rem; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '#tr-search-panel { display: none; flex-direction: column; margin-bottom: 0.95rem; background: #101624; padding: 0.9rem 1.05rem; border-radius: 0.85rem; border: 0.125rem solid #1e293b; flex-shrink: 0; }',
       '#tr-search-panel.visible { display: flex; }',
-      '#tr-search-box { font-size: 26px; padding: 12px 18px; background: #0b0e14; border: 2px solid #334155; border-radius: 10px; color: #fff; min-height: 54px; margin-bottom: 14px; }',
-      '#tr-kb { display: flex; flex-direction: column; }',
-      '.tr-kb-row { display: flex; flex-direction: row; margin-bottom: 8px; }',
+      '#tr-search-top { display: flex; flex-direction: row; align-items: center; justify-content: space-between; }',
+      '#tr-search-box { flex: 1; font-size: 1.5rem; padding: 0.6rem 1rem; background: #090d16; border: 0.125rem solid #334155; border-radius: 0.6rem; color: #ffffff; min-height: 3.1rem; }',
+      '#tr-kb-toggle-hint { font-size: 1.05rem; color: #38bdf8; margin-left: 1rem; font-weight: 700; display: none; flex-shrink: 0; }',
+      '#tr-kb-wrap { margin-top: 0.75rem; display: flex; flex-direction: column; }',
+      '#tr-kb-wrap.collapsed { display: none; }',
+      '.tr-chips-row { display: flex; flex-direction: row; margin-bottom: 0.55rem; }',
+      '.tr-chip { flex: 1; text-align: center; padding: 0.55rem 0.4rem; margin-right: 0.5rem; background: #172033; border-radius: 0.55rem; font-size: 1.12rem; color: #e2e8f0; border: 0.18rem solid #26334d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '.tr-chip:last-child { margin-right: 0; }',
+      '.tr-chip.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; font-weight: 800; }',
+      '.tr-kb-row { display: flex; flex-direction: row; margin-bottom: 0.45rem; }',
       '.tr-kb-row:last-child { margin-bottom: 0; }',
-      '.tr-kb-key { flex: 1; text-align: center; padding: 11px 4px; margin-right: 8px; background: #1e293b; border-radius: 8px; font-size: 22px; color: #f1f5f9; border: 3px solid transparent; }',
+      '.tr-kb-key { flex: 1; text-align: center; padding: 0.58rem 0.25rem; margin-right: 0.45rem; background: #1e293b; border-radius: 0.5rem; font-size: 1.3rem; color: #f8fafc; border: 0.18rem solid transparent; }',
       '.tr-kb-key:last-child { margin-right: 0; }',
       '.tr-kb-key.wide { flex: 2.5; }',
-      '.tr-kb-key.focused { border-color: #ffffff; background: #0284c7; color: #fff; font-weight: 800; }',
-      '#tr-grid { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-gap: 24px; overflow-y: auto; padding: 8px 8px 40px; align-content: start; }',
-      '.tr-card { background: #151b28; border-radius: 14px; overflow: hidden; border: 4px solid #1e2638; display: flex; flex-direction: column; flex-shrink: 0; }',
-      '.tr-card.focused { border-color: #38bdf8; background: #1e293b; box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.35); }',
-      '.tr-thumb-wrap { position: relative; width: 100%; height: 0; padding-bottom: 56.25%; background: #05070a; flex-shrink: 0; overflow: hidden; }',
+      '.tr-kb-key.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; font-weight: 800; }',
+      '#tr-grid { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 24.6rem; grid-gap: 1.35rem; overflow-y: auto; padding: 0.35rem 0.45rem 2rem; }',
+      '.tr-card { background: #131b2b; border-radius: 0.85rem; overflow: hidden; border: 0.25rem solid #1e293b; display: block; height: 24.6rem; }',
+      '.tr-card.focused { border-color: #38bdf8; background: #1e293b; box-shadow: 0 0 0 0.2rem rgba(56, 189, 248, 0.35); }',
+      '.tr-thumb-wrap { position: relative; width: 100%; height: 17.1rem; background: #0a0f1d; overflow: hidden; }',
       '.tr-thumb { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block; }',
-      '.tr-dur { position: absolute; right: 10px; bottom: 10px; background: rgba(0, 0, 0, 0.88); color: #ffffff; padding: 4px 10px; border-radius: 6px; font-size: 18px; font-weight: 800; letter-spacing: 0.4px; border: 1px solid rgba(255,255,255,0.2); }',
-      '.tr-card-body { padding: 14px 16px 16px; display: flex; flex-direction: column; flex-shrink: 0; background: #151b28; }',
+      '.tr-dur { position: absolute; right: 0.6rem; bottom: 0.6rem; background: rgba(0, 0, 0, 0.92); color: #ffffff; padding: 0.22rem 0.6rem; border-radius: 0.38rem; font-size: 1.12rem; font-weight: 800; border: 1px solid rgba(255,255,255,0.28); }',
+      '.tr-dur.live { background: #dc2626; border-color: rgba(255,255,255,0.45); }',
+      '.tr-card-prog { position: absolute; left: 0; bottom: 0; height: 0.3rem; background: #38bdf8; z-index: 2; }',
+      '.tr-card-body { height: 7rem; padding: 0.85rem 1rem 0.9rem; display: flex; flex-direction: column; justify-content: space-between; background: #131b2b; }',
       '.tr-card.focused .tr-card-body { background: #1e293b; }',
-      '.tr-card-title { font-size: 21px; line-height: 1.32; font-weight: 700; color: #ffffff; height: 56px; overflow: hidden; margin-bottom: 8px; }',
-      '.tr-card-meta { font-size: 17px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
-      '#tr-footer { padding-top: 10px; border-top: 1px solid #1e2638; font-size: 18px; color: #94a3b8; display: flex; justify-content: space-between; flex-shrink: 0; }',
-      '#tr-player-wrap { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; background: #000; z-index: 999999; display: none; }',
+      '.tr-card-title { font-size: 1.22rem; line-height: 1.32; font-weight: 700; color: #ffffff; height: 3.25rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-bottom: 0.35rem; }',
+      '.tr-card-meta { display: flex; flex-direction: row; justify-content: space-between; align-items: center; font-size: 1rem; color: #cbd5e1; }',
+      '.tr-card-author { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 0.6rem; }',
+      '.tr-card-stat { white-space: nowrap; color: #94a3b8; flex-shrink: 0; }',
+      '#tr-footer { padding-top: 0.6rem; border-top: 0.08rem solid #1e293b; font-size: 1.05rem; color: #94a3b8; display: flex; flex-direction: row; justify-content: space-between; flex-shrink: 0; }',
+      '#tr-footer span { margin-right: 0.8rem; }',
+      '#tr-footer span:last-child { margin-right: 0; }',
+      '#tr-player-wrap { position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; background: #000000; z-index: 999999; display: none; }',
       '#tr-player-wrap.visible { display: block; }',
-      '#tr-video { width: 100%; height: 100%; background: #000; display: block; }',
-      '#tr-osd { position: absolute; left: 0; right: 0; bottom: 0; padding: 34px 48px; background: linear-gradient(transparent, rgba(0,0,0,0.92)); color: #fff; opacity: 0; transition: opacity 0.2s; }',
+      '#tr-video { width: 100%; height: 100%; background: #000000; display: block; }',
+      '#tr-spinner { position: absolute; top: 50%; left: 50%; width: 5.5rem; height: 5.5rem; margin-top: -2.75rem; margin-left: -2.75rem; border: 0.45rem solid rgba(255,255,255,0.22); border-top-color: #38bdf8; border-radius: 50%; animation: trSpin 0.9s linear infinite; display: none; z-index: 5; }',
+      '#tr-spinner.visible { display: block; }',
+      '@keyframes trSpin { to { transform: rotate(360deg); } }',
+      '#tr-osd { position: absolute; left: 0; right: 0; bottom: 0; padding: 2.2rem 3rem 1.8rem; background: linear-gradient(transparent, rgba(0,0,0,0.94)); color: #ffffff; opacity: 0; transition: opacity 0.2s; z-index: 10; }',
       '#tr-osd.visible { opacity: 1; }',
-      '#tr-osd-title { font-size: 30px; font-weight: 800; margin-bottom: 16px; }',
-      '#tr-progress-bg { width: 100%; height: 10px; background: rgba(255,255,255,0.25); border-radius: 5px; overflow: hidden; margin-bottom: 14px; }',
+      '#tr-osd-title { font-size: 1.9rem; font-weight: 800; margin-bottom: 1rem; color: #ffffff; }',
+      '#tr-progress-bg { width: 100%; height: 0.65rem; background: rgba(255,255,255,0.25); border-radius: 0.35rem; overflow: hidden; margin-bottom: 0.9rem; }',
       '#tr-progress-fill { height: 100%; width: 0%; background: #38bdf8; }',
-      '#tr-osd-row { display: flex; flex-direction: row; justify-content: space-between; font-size: 22px; color: #e2e8f0; }',
-      '#tr-toast { position: fixed; top: 30px; right: 40px; background: rgba(15, 23, 42, 0.96); border: 3px solid #38bdf8; color: #fff; padding: 14px 24px; border-radius: 12px; font-size: 22px; font-weight: 700; z-index: 1000000; display: none; }'
+      '#tr-osd-row { display: flex; flex-direction: row; justify-content: space-between; align-items: center; font-size: 1.35rem; color: #e2e8f0; margin-bottom: 0.9rem; }',
+      '#tr-osd-actions { display: flex; flex-direction: row; align-items: center; }',
+      '.tr-osd-btn { padding: 0.65rem 1.15rem; margin-right: 0.75rem; background: rgba(30, 41, 59, 0.9); border: 0.18rem solid #334155; border-radius: 0.6rem; font-size: 1.2rem; color: #e2e8f0; font-weight: 700; }',
+      '.tr-osd-btn:last-child { margin-right: 0; }',
+      '.tr-osd-btn.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; }',
+      '#tr-exit-modal { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(5, 8, 15, 0.86); z-index: 1000001; display: none; align-items: center; justify-content: center; }',
+      '#tr-exit-modal.visible { display: flex; }',
+      '#tr-exit-card { width: 38rem; background: #121a2b; border: 0.2rem solid #38bdf8; border-radius: 1.1rem; padding: 2rem 2.2rem; display: flex; flex-direction: column; }',
+      '#tr-exit-title { font-size: 1.9rem; font-weight: 800; color: #ffffff; margin-bottom: 0.6rem; text-align: center; }',
+      '#tr-exit-sub { font-size: 1.2rem; color: #94a3b8; margin-bottom: 1.5rem; text-align: center; }',
+      '.tr-exit-btn { padding: 0.95rem 1.2rem; margin-bottom: 0.75rem; background: #1e293b; border: 0.2rem solid transparent; border-radius: 0.75rem; font-size: 1.4rem; font-weight: 700; color: #f8fafc; text-align: center; }',
+      '.tr-exit-btn:last-child { margin-bottom: 0; }',
+      '.tr-exit-btn.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; }',
+      '#tr-toast { position: fixed; top: 1.8rem; right: 2.2rem; background: rgba(15, 23, 42, 0.96); border: 0.18rem solid #38bdf8; color: #ffffff; padding: 0.85rem 1.5rem; border-radius: 0.75rem; font-size: 1.35rem; font-weight: 700; z-index: 1000002; display: none; }'
     ].join('\n');
 
     var style = document.createElement('style');
@@ -180,45 +356,75 @@
     }
   }
 
+  function updateClock() {
+    var el = document.getElementById('tr-clock');
+    if (!el) return;
+    var d = new Date();
+    var hh = d.getHours() < 10 ? '0' + d.getHours() : '' + d.getHours();
+    var mm = d.getMinutes() < 10 ? '0' + d.getMinutes() : '' + d.getMinutes();
+    el.textContent = hh + ':' + mm;
+  }
+
   function buildUI() {
     try { window.stop(); } catch (e) {}
+    loadStorage();
 
-    document.head.innerHTML = '<meta charset="utf-8"><meta name="viewport" content="width=1920, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"><title>TizenRuTube</title>';
+    document.head.innerHTML = '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"><title>TizenRuTube</title>';
     document.body.innerHTML = '';
+    applyRootScale();
     injectStyles();
 
     var root = document.createElement('div');
     root.id = 'tr-root';
     root.innerHTML = [
       '<div id="tr-sidebar">',
-      '  <div id="tr-logo">Tizen<span>RuTube</span></div>',
+      '  <div id="tr-brand">',
+      '    <div id="tr-logo">Tizen<span>RuTube</span></div>',
+      '    <div id="tr-clock">00:00</div>',
+      '  </div>',
       '  <div id="tr-nav"></div>',
       '</div>',
       '<div id="tr-main">',
       '  <div id="tr-header">',
-      '    <div id="tr-title">Фильмы</div>',
-      '    <div id="tr-status">Без рекламы</div>',
+      '    <div id="tr-title">В топе</div>',
+      '    <div id="tr-status">Загрузка...</div>',
+      '  </div>',
+      '  <div id="tr-info-bar">',
+      '    <div id="tr-info-title">Загрузка списка видео...</div>',
+      '    <div id="tr-info-meta">RuTube без рекламы</div>',
       '  </div>',
       '  <div id="tr-search-panel">',
-      '    <div id="tr-search-box">Введите запрос...</div>',
-      '    <div id="tr-kb"></div>',
+      '    <div id="tr-search-top">',
+      '      <div id="tr-search-box">Введите запрос...</div>',
+      '      <div id="tr-kb-toggle-hint">▲ Открыть клавиатуру</div>',
+      '    </div>',
+      '    <div id="tr-kb-wrap"></div>',
       '  </div>',
       '  <div id="tr-grid"></div>',
       '  <div id="tr-footer">',
-      '    <span>◀ Меню / Назад</span>',
-      '    <span>OK: Смотреть видео</span>',
-      '    <span>▲▼◀▶ Навигация</span>',
+      '    <span>OK: Смотреть</span>',
+      '    <span>◀ / Назад: Меню</span>',
+      '    <span>🔴 В топе  🟢 Обновить  🟡 Канал автора  🔵 Поиск</span>',
       '  </div>',
       '</div>',
       '<div id="tr-player-wrap">',
       '  <video id="tr-video" autoplay playsinline></video>',
+      '  <div id="tr-spinner"></div>',
       '  <div id="tr-osd">',
       '    <div id="tr-osd-title"></div>',
       '    <div id="tr-progress-bg"><div id="tr-progress-fill"></div></div>',
       '    <div id="tr-osd-row">',
       '      <span id="tr-osd-time">0:00 / 0:00</span>',
-      '      <span id="tr-osd-hint">OK: Пауза | ◀▶: ±15с | ▲▼: Качество | Назад: Выход</span>',
+      '      <span id="tr-osd-hint">◀▶: Перемотка | ▲: Панель кнопок | OK: Пауза | Назад: Выход</span>',
       '    </div>',
+      '    <div id="tr-osd-actions"></div>',
+      '  </div>',
+      '</div>',
+      '<div id="tr-exit-modal">',
+      '  <div id="tr-exit-card">',
+      '    <div id="tr-exit-title">Выйти из TizenRuTube?</div>',
+      '    <div id="tr-exit-sub">Выберите действие кнопками ▲ ▼ и OK</div>',
+      '    <div id="tr-exit-btns"></div>',
       '  </div>',
       '</div>',
       '<div id="tr-toast"></div>'
@@ -227,16 +433,27 @@
     document.body.appendChild(root);
     keepRootClean();
 
+    updateClock();
+    state.clockTimer = setInterval(updateClock, 15000);
+    window.addEventListener('resize', applyRootScale);
+
     var videoEl = document.getElementById('tr-video');
-    videoEl.addEventListener('timeupdate', updateOsdProgress);
-    videoEl.addEventListener('ended', closePlayer);
+    videoEl.addEventListener('timeupdate', onVideoTimeUpdate);
+    videoEl.addEventListener('play', renderOsdActions);
+    videoEl.addEventListener('pause', renderOsdActions);
+    videoEl.addEventListener('waiting', function () { setSpinner(true); });
+    videoEl.addEventListener('playing', function () { setSpinner(false); renderOsdActions(); });
+    videoEl.addEventListener('canplay', function () { setSpinner(false); });
+    videoEl.addEventListener('ended', onVideoEnded);
     videoEl.addEventListener('error', function () {
+      setSpinner(false);
       showToast('Ошибка воспроизведения потока');
     });
 
     renderSidebar();
     renderKeyboard();
-    loadCategory('4', 1, true);
+    renderInfoBar();
+    loadCategory('top', 1, true);
   }
 
   function showToast(msg) {
@@ -248,29 +465,108 @@
     el.__t = setTimeout(function () { el.style.display = 'none'; }, 3000);
   }
 
+  function setSpinner(visible) {
+    var el = document.getElementById('tr-spinner');
+    if (!el) return;
+    if (visible) el.classList.add('visible');
+    else el.classList.remove('visible');
+  }
+
+  function setStatus(text) {
+    var el = document.getElementById('tr-status');
+    if (el) el.textContent = text;
+  }
+
+  function renderInfoBar() {
+    var titleEl = document.getElementById('tr-info-title');
+    var metaEl = document.getElementById('tr-info-meta');
+    if (!titleEl || !metaEl) return;
+
+    if (!state.videos.length) {
+      if (state.activeCategory === 'search') {
+        titleEl.textContent = 'Поиск по RuTube';
+        metaEl.textContent = 'Выберите готовый тег или наберите запрос на клавиатуре';
+      } else if (state.loading) {
+        titleEl.textContent = 'Загрузка...';
+        metaEl.textContent = 'Получаем список видео без рекламы';
+      } else {
+        titleEl.textContent = 'Нет видео';
+        metaEl.textContent = 'Выберите другую категорию в левом меню';
+      }
+      return;
+    }
+
+    var idx = Math.max(0, Math.min(state.gridIndex, state.videos.length - 1));
+    var v = state.videos[idx];
+    if (!v) return;
+
+    titleEl.textContent = v.title || 'Без названия';
+    var parts = [];
+    parts.push((v.author && v.author.name) ? v.author.name : 'RuTube');
+    if (v.is_livestream) {
+      parts.push('● ПРЯМОЙ ЭФИР');
+    } else if (v.duration) {
+      parts.push(formatDurationVerbose(v.duration));
+    }
+    var views = formatViews(v.hits);
+    if (views) parts.push(views);
+    var dt = formatDate(v.publication_ts || v.created_ts);
+    if (dt) parts.push(dt);
+    if (v.pg_rating && v.pg_rating.age) parts.push(v.pg_rating.age + '+');
+    var saved = getSavedPosition(v.id);
+    if (saved && saved.pos > 15) {
+      parts.push('Просмотрено до ' + formatDuration(saved.pos));
+    }
+    metaEl.textContent = parts.join('  •  ');
+  }
+
   function renderSidebar() {
     var nav = document.getElementById('tr-nav');
     if (!nav) return;
     nav.innerHTML = '';
+    var activeItem = null;
     for (var i = 0; i < CATEGORIES.length; i++) {
       var c = CATEGORIES[i];
       var item = document.createElement('div');
+      var isFocused = (state.focusZone === 'sidebar' && state.sidebarIndex === i);
       item.className = 'tr-nav-item' +
         (state.activeCategory === c.id ? ' active' : '') +
-        (state.focusZone === 'sidebar' && state.sidebarIndex === i ? ' focused' : '');
+        (isFocused ? ' focused' : '');
       item.innerHTML = '<span class="tr-nav-ico">' + c.icon + '</span><span>' + escHtml(c.name) + '</span>';
       nav.appendChild(item);
-      if (state.focusZone === 'sidebar' && state.sidebarIndex === i) {
-        item.scrollIntoView({ block: 'nearest' });
-      }
+      if (isFocused) activeItem = item;
     }
+    if (activeItem) ensureVisible(nav, activeItem);
   }
 
   function renderKeyboard() {
-    var kb = document.getElementById('tr-kb');
-    if (!kb) return;
+    var wrap = document.getElementById('tr-kb-wrap');
+    var hint = document.getElementById('tr-kb-toggle-hint');
+    var box = document.getElementById('tr-search-box');
+    if (!wrap || !box) return;
+
+    if (state.kbCollapsed) {
+      wrap.classList.add('collapsed');
+      if (hint) hint.style.display = 'block';
+    } else {
+      wrap.classList.remove('collapsed');
+      if (hint) hint.style.display = 'none';
+    }
+
+    wrap.innerHTML = '';
+
+    var chipsRow = document.createElement('div');
+    chipsRow.className = 'tr-chips-row';
+    for (var i = 0; i < QUICK_CHIPS.length; i++) {
+      var chipEl = document.createElement('div');
+      chipEl.className = 'tr-chip' +
+        (state.focusZone === 'keyboard' && state.kbRow === 0 && state.kbCol === i ? ' focused' : '');
+      chipEl.textContent = QUICK_CHIPS[i];
+      chipsRow.appendChild(chipEl);
+    }
+    wrap.appendChild(chipsRow);
+
     var layout = state.kbLang === 'RU' ? KB_RU : KB_EN;
-    kb.innerHTML = '';
     for (var r = 0; r < layout.length; r++) {
       var rowEl = document.createElement('div');
       rowEl.className = 'tr-kb-row';
@@ -280,17 +576,15 @@
         var isWide = key.length > 2;
         keyEl.className = 'tr-kb-key' +
           (isWide ? ' wide' : '') +
-          (state.focusZone === 'keyboard' && state.kbRow === r && state.kbCol === c ? ' focused' : '');
+          (state.focusZone === 'keyboard' && state.kbRow === (r + 1) && state.kbCol === c ? ' focused' : '');
         keyEl.textContent = key;
         rowEl.appendChild(keyEl);
       }
-      kb.appendChild(rowEl);
+      wrap.appendChild(rowEl);
     }
-    var box = document.getElementById('tr-search-box');
-    if (box) {
-      box.textContent = state.searchQuery ? state.searchQuery : 'Введите запрос...';
-      box.style.color = state.searchQuery ? '#ffffff' : '#64748b';
-    }
+
+    box.textContent = state.searchQuery ? state.searchQuery : 'Введите запрос...';
+    box.style.color = state.searchQuery ? '#ffffff' : '#64748b';
   }
 
   function renderGrid() {
@@ -298,44 +592,83 @@
     if (!grid) return;
     grid.innerHTML = '';
     if (!state.videos.length && !state.loading) {
-      grid.innerHTML = '<div style="grid-column:1/-1;font-size:24px;color:#94a3b8;padding:20px;">Ничего не найдено</div>';
+      grid.innerHTML = '<div style="grid-column:1/-1;font-size:1.5rem;color:#94a3b8;padding:1.2rem;">Ничего не найдено</div>';
+      renderInfoBar();
       return;
     }
+
+    var focusedCard = null;
     for (var i = 0; i < state.videos.length; i++) {
       var v = state.videos[i];
       var card = document.createElement('div');
-      card.className = 'tr-card' + (state.focusZone === 'grid' && state.gridIndex === i ? ' focused' : '');
-      var authorName = v.author && v.author.name ? v.author.name : 'RuTube';
-      var durText = formatDuration(v.duration);
-      var metaLine = durText ? authorName + '  •  ' + durText : authorName;
+      var isFocused = (state.focusZone === 'grid' && state.gridIndex === i);
+      card.className = 'tr-card' + (isFocused ? ' focused' : '');
+
+      var authorName = (v.author && v.author.name) ? v.author.name : 'RuTube';
+      var isLive = Boolean(v.is_livestream);
+      var durText = isLive ? '● В ЭФИРЕ' : formatDuration(v.duration);
+      var viewsText = formatViews(v.hits);
       var thumb = v.thumbnail_url || '';
+
+      var saved = getSavedPosition(v.id);
+      var progHtml = '';
+      if (!isLive && saved && saved.dur > 0 && saved.pos > 15) {
+        var pct = Math.min(100, Math.max(4, Math.round((saved.pos / saved.dur) * 100)));
+        progHtml = '<div class="tr-card-prog" style="width:' + pct + '%;"></div>';
+      }
+
       card.innerHTML = [
         '<div class="tr-thumb-wrap">',
-        '  <img class="tr-thumb" src="' + escHtml(thumb) + '" alt="">',
-        (durText ? '  <div class="tr-dur">' + durText + '</div>' : ''),
+        (thumb ? '  <img class="tr-thumb" src="' + escHtml(thumb) + '" alt="" onerror="this.style.display=\'none\'">' : ''),
+        (durText ? '  <div class="tr-dur' + (isLive ? ' live' : '') + '">' + durText + '</div>' : ''),
+        progHtml,
         '</div>',
         '<div class="tr-card-body">',
         '  <div class="tr-card-title">' + escHtml(v.title || 'Без названия') + '</div>',
-        '  <div class="tr-card-meta">' + escHtml(metaLine) + '</div>',
+        '  <div class="tr-card-meta">',
+        '    <span class="tr-card-author">' + escHtml(authorName) + '</span>',
+        '    <span class="tr-card-stat">' + escHtml(viewsText || (isLive ? 'Эфир' : durText)) + '</span>',
+        '  </div>',
         '</div>'
       ].join('');
+
       grid.appendChild(card);
-      if (state.focusZone === 'grid' && state.gridIndex === i) {
-        card.scrollIntoView({ block: 'nearest' });
-      }
+      if (isFocused) focusedCard = card;
     }
+
+    if (focusedCard) ensureVisible(grid, focusedCard);
+    renderInfoBar();
   }
 
-  function setStatus(text) {
-    var el = document.getElementById('tr-status');
-    if (el) el.textContent = text;
+  function renderExitModal() {
+    var modal = document.getElementById('tr-exit-modal');
+    var btnsWrap = document.getElementById('tr-exit-btns');
+    if (!modal || !btnsWrap) return;
+
+    if (state.focusZone === 'exitModal') modal.classList.add('visible');
+    else {
+      modal.classList.remove('visible');
+      return;
+    }
+
+    btnsWrap.innerHTML = '';
+    for (var i = 0; i < EXIT_OPTIONS.length; i++) {
+      var opt = EXIT_OPTIONS[i];
+      var btn = document.createElement('div');
+      btn.className = 'tr-exit-btn' + (state.exitModalIndex === i ? ' focused' : '');
+      btn.textContent = opt.label;
+      btnsWrap.appendChild(btn);
+    }
   }
 
   function loadCategory(catId, page, reset) {
     state.activeCategory = catId;
-    var catObj = CATEGORIES.filter(function (c) { return c.id === catId; })[0];
+    var catObj = findCategory(catId);
     var titleEl = document.getElementById('tr-title');
-    if (titleEl) titleEl.textContent = catObj ? catObj.name : 'RuTube';
+    if (titleEl) {
+      if (catId === 'channel') titleEl.textContent = 'Канал: ' + (state.channelName || 'Автор');
+      else titleEl.textContent = catObj ? catObj.name : 'RuTube';
+    }
 
     var sp = document.getElementById('tr-search-panel');
     if (sp) {
@@ -356,8 +689,9 @@
     if (catId === 'search' && !state.searchQuery.trim()) {
       state.videos = [];
       state.hasNext = false;
-      setStatus('Введите запрос на клавиатуре');
+      setStatus('Введите запрос или выберите тег');
       renderSidebar();
+      renderKeyboard();
       renderGrid();
       return;
     }
@@ -365,10 +699,19 @@
     if (state.loading) return;
     state.loading = true;
     setStatus('Загрузка...');
+    if (reset) renderInfoBar();
 
-    var url = catId === 'search'
-      ? 'https://rutube.ru/api/search/video/?query=' + encodeURIComponent(state.searchQuery.trim()) + '&page=' + page + '&limit=24'
-      : 'https://rutube.ru/api/video/category/' + catId + '/?page=' + page + '&limit=24';
+    var url = '';
+    if (catId === 'search') {
+      url = 'https://rutube.ru/api/search/video/?query=' + encodeURIComponent(state.searchQuery.trim()) + '&page=' + page + '&limit=24';
+    } else if (catId === 'channel' && state.channelId) {
+      url = buildPageUrl('https://rutube.ru/api/video/person/' + state.channelId + '/?show_hidden_videos=False', page);
+    } else if (catObj && catObj.url) {
+      url = buildPageUrl(catObj.url, page);
+    } else {
+      state.loading = false;
+      return;
+    }
 
     fetch(url, { credentials: 'include' })
       .then(function (r) { return r.json(); })
@@ -391,41 +734,81 @@
       .catch(function () {
         state.loading = false;
         setStatus('Ошибка загрузки');
+        renderInfoBar();
         showToast('Не удалось загрузить список видео');
       });
+  }
+
+  function openAuthorChannel(video) {
+    if (!video || !video.author || !video.author.id) {
+      showToast('У этого видео нет канала автора');
+      return;
+    }
+    if (state.focusZone === 'player') closePlayer(true);
+    state.channelId = video.author.id;
+    state.channelName = video.author.name || 'Автор';
+    state.focusZone = 'grid';
+    loadCategory('channel', 1, true);
   }
 
   function playVideo(video) {
     if (!video || !video.id) return;
     state.currentVideo = video;
+    state.currentIsLive = Boolean(video.is_livestream);
     saveHistory(video);
     showToast('Загрузка потока...');
 
     fetch('https://rutube.ru/api/play/options/' + video.id + '/?no_404=true&referer=https://rutube.ru', { credentials: 'include' })
       .then(function (r) { return r.json(); })
       .then(function (data) {
-        var m3u8 = data && data.video_balancer && data.video_balancer.m3u8;
+        var vodUrl = (data && data.video_balancer && data.video_balancer.m3u8) ? data.video_balancer.m3u8 : '';
+        var liveUrl = (data && data.live_streams && data.live_streams.hls && data.live_streams.hls.length > 0 && data.live_streams.hls[0].url)
+          ? data.live_streams.hls[0].url
+          : '';
+        var m3u8 = vodUrl || liveUrl;
         if (!m3u8) {
           showToast('Видео недоступно или требует подписки');
           return;
         }
-        openPlayer(video.title || '', m3u8);
+        if (!vodUrl && liveUrl) state.currentIsLive = true;
+        openPlayer(video, m3u8);
       })
       .catch(function () {
         showToast('Ошибка получения видеопотока');
       });
   }
 
-  function openPlayer(title, m3u8Url) {
+  function openPlayer(video, m3u8Url) {
     state.focusZone = 'player';
+    state.osdFocused = false;
+    state.osdBtnIndex = 0;
     state.qualityList = [];
     state.currentLevel = -1;
+    state.speedIndex = 0;
+    state.lastPosSaveTs = 0;
 
     var wrap = document.getElementById('tr-player-wrap');
     var videoEl = document.getElementById('tr-video');
-    document.getElementById('tr-osd-title').textContent = title;
+    document.getElementById('tr-osd-title').textContent = video.title || '';
+    document.getElementById('tr-progress-fill').style.width = '0%';
     wrap.classList.add('visible');
+    setSpinner(true);
+    renderOsdActions();
     showOsd();
+
+    var saved = (!state.currentIsLive) ? getSavedPosition(video.id) : null;
+    var resumeApplied = false;
+
+    function applyResumeIfReady() {
+      if (resumeApplied || state.currentIsLive || !saved || !saved.pos) return;
+      if (videoEl.duration && !isNaN(videoEl.duration) && videoEl.duration > 120 && saved.pos > 15 && saved.pos < videoEl.duration - 30) {
+        resumeApplied = true;
+        try {
+          videoEl.currentTime = saved.pos;
+          showToast('Продолжение с ' + formatDuration(saved.pos));
+        } catch (e) {}
+      }
+    }
 
     loadHlsScript(function () {
       if (state.hls) {
@@ -438,55 +821,141 @@
         hls.attachMedia(videoEl);
         hls.on(window.Hls.Events.MANIFEST_PARSED, function (ev, data) {
           state.qualityList = (data && data.levels) ? data.levels : [];
-          videoEl.play();
+          renderOsdActions();
+          videoEl.playbackRate = SPEEDS[state.speedIndex];
+          var p = videoEl.play();
+          if (p && p.catch) p.catch(function () {});
         });
+        videoEl.addEventListener('loadedmetadata', applyResumeIfReady, { once: true });
         hls.on(window.Hls.Events.ERROR, function (ev, data) {
           if (data && data.fatal) {
             if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
             else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+            else {
+              setSpinner(false);
+              showToast('Сбой воспроизведения видео');
+            }
           }
         });
         state.hls = hls;
       } else {
         videoEl.src = m3u8Url;
-        videoEl.play();
+        videoEl.addEventListener('loadedmetadata', applyResumeIfReady, { once: true });
+        var p2 = videoEl.play();
+        if (p2 && p2.catch) p2.catch(function () {});
       }
     });
   }
 
-  function closePlayer() {
+  function closePlayer(silent) {
     var videoEl = document.getElementById('tr-video');
+    if (state.currentVideo && !state.currentIsLive && videoEl && videoEl.duration) {
+      setSavedPosition(state.currentVideo.id, videoEl.currentTime, videoEl.duration);
+    }
     try { videoEl.pause(); } catch (e) {}
     videoEl.removeAttribute('src');
     if (state.hls) {
       try { state.hls.destroy(); } catch (e) {}
       state.hls = null;
     }
+    setSpinner(false);
     document.getElementById('tr-player-wrap').classList.remove('visible');
-    state.focusZone = 'grid';
-    renderGrid();
+    if (!silent) {
+      state.focusZone = 'grid';
+      renderGrid();
+    }
   }
 
   function showOsd() {
     var osd = document.getElementById('tr-osd');
+    if (!osd) return;
     osd.classList.add('visible');
     clearTimeout(state.osdTimer);
-    state.osdTimer = setTimeout(function () {
-      osd.classList.remove('visible');
-    }, 4000);
+    if (!state.osdFocused) {
+      state.osdTimer = setTimeout(function () {
+        if (!state.osdFocused) osd.classList.remove('visible');
+      }, 4500);
+    }
   }
 
-  function updateOsdProgress() {
+  function renderOsdActions() {
+    var wrap = document.getElementById('tr-osd-actions');
+    var v = document.getElementById('tr-video');
+    if (!wrap) return;
+    var qLabel = state.currentLevel === -1
+      ? 'Авто'
+      : (state.qualityList[state.currentLevel] ? state.qualityList[state.currentLevel].height + 'p' : 'Авто');
+    var playLabel = (v && v.paused) ? '▶ Плей' : '⏸ Пауза';
+    var spdLabel = SPEEDS[state.speedIndex] + 'x';
+    var btns = [
+      playLabel,
+      '⏮ С начала',
+      '📺 Качество: ' + qLabel,
+      '⏩ Скорость: ' + spdLabel,
+      '👤 Канал автора',
+      '⏭ Следующее'
+    ];
+    wrap.innerHTML = '';
+    for (var i = 0; i < btns.length; i++) {
+      var b = document.createElement('div');
+      b.className = 'tr-osd-btn' + (state.osdFocused && state.osdBtnIndex === i ? ' focused' : '');
+      b.textContent = btns[i];
+      wrap.appendChild(b);
+    }
+  }
+
+  function onVideoTimeUpdate() {
     var v = document.getElementById('tr-video');
     var fill = document.getElementById('tr-progress-fill');
     var timeEl = document.getElementById('tr-osd-time');
-    if (!v || !v.duration || isNaN(v.duration)) return;
+    if (!v || !timeEl) return;
+
+    if (state.currentIsLive) {
+      if (fill) fill.style.width = '100%';
+      timeEl.textContent = '● ПРЯМОЙ ЭФИР';
+      return;
+    }
+
+    if (!v.duration || isNaN(v.duration)) return;
     var pct = Math.min(100, Math.max(0, (v.currentTime / v.duration) * 100));
-    fill.style.width = pct + '%';
+    if (fill) fill.style.width = pct + '%';
+
     var qText = state.currentLevel === -1
       ? 'Авто'
       : (state.qualityList[state.currentLevel] ? state.qualityList[state.currentLevel].height + 'p' : 'Авто');
-    timeEl.textContent = formatDuration(v.currentTime) + ' / ' + formatDuration(v.duration) + '  |  Качество: ' + qText;
+    timeEl.textContent = formatDuration(v.currentTime) + ' / ' + formatDuration(v.duration) + '  |  ' + qText + '  |  ' + SPEEDS[state.speedIndex] + 'x';
+
+    var now = Date.now();
+    if (state.currentVideo && now - state.lastPosSaveTs > 5000) {
+      state.lastPosSaveTs = now;
+      setSavedPosition(state.currentVideo.id, v.currentTime, v.duration);
+    }
+  }
+
+  function playNextVideo() {
+    if (!state.videos.length) {
+      closePlayer(false);
+      return;
+    }
+    if (state.gridIndex + 1 < state.videos.length) {
+      state.gridIndex++;
+      playVideo(state.videos[state.gridIndex]);
+    } else {
+      showToast('Конец списка');
+      closePlayer(false);
+    }
+  }
+
+  function onVideoEnded() {
+    if (state.currentVideo && !state.currentIsLive) {
+      setSavedPosition(state.currentVideo.id, 99999999, 100);
+    }
+    if (!state.currentIsLive && state.gridIndex + 1 < state.videos.length) {
+      showToast('Следующее видео...');
+      playNextVideo();
+    } else {
+      closePlayer(false);
+    }
   }
 
   function cycleQuality(dir) {
@@ -501,45 +970,149 @@
     state.hls.currentLevel = next;
     var label = next === -1 ? 'Авто' : state.qualityList[next].height + 'p';
     showToast('Качество: ' + label);
-    updateOsdProgress();
+    renderOsdActions();
+    onVideoTimeUpdate();
+    showOsd();
+  }
+
+  function cycleSpeed() {
+    var v = document.getElementById('tr-video');
+    state.speedIndex = (state.speedIndex + 1) % SPEEDS.length;
+    var spd = SPEEDS[state.speedIndex];
+    if (v) v.playbackRate = spd;
+    showToast('Скорость: ' + spd + 'x');
+    renderOsdActions();
+    onVideoTimeUpdate();
+    showOsd();
+  }
+
+  function activateOsdButton() {
+    var v = document.getElementById('tr-video');
+    if (state.osdBtnIndex === 0) {
+      if (v.paused) v.play();
+      else v.pause();
+      renderOsdActions();
+      showOsd();
+    } else if (state.osdBtnIndex === 1) {
+      v.currentTime = 0;
+      showToast('С начала');
+      showOsd();
+    } else if (state.osdBtnIndex === 2) {
+      cycleQuality(1);
+    } else if (state.osdBtnIndex === 3) {
+      cycleSpeed();
+    } else if (state.osdBtnIndex === 4) {
+      openAuthorChannel(state.currentVideo);
+    } else if (state.osdBtnIndex === 5) {
+      playNextVideo();
+    }
+  }
+
+  function seekWithAcceleration(dir) {
+    var v = document.getElementById('tr-video');
+    if (!v || state.currentIsLive) {
+      showOsd();
+      return;
+    }
+    var now = Date.now();
+    if (now - state.seekStepTs < 900) state.seekAccelCount++;
+    else state.seekAccelCount = 0;
+    state.seekStepTs = now;
+
+    var delta = 15;
+    if (state.seekAccelCount >= 5) delta = 60;
+    else if (state.seekAccelCount >= 2) delta = 30;
+
+    v.currentTime = Math.max(0, Math.min(v.duration || 999999, v.currentTime + dir * delta));
+    showToast((dir > 0 ? '+' : '-') + delta + ' сек');
+    onVideoTimeUpdate();
     showOsd();
   }
 
   function handlePlayerKey(code) {
     var v = document.getElementById('tr-video');
     if (code === 10009 || code === 27 || code === 8 || code === 413) {
-      closePlayer();
+      if (state.osdFocused) {
+        state.osdFocused = false;
+        renderOsdActions();
+        showOsd();
+      } else {
+        closePlayer(false);
+      }
       return;
     }
-    if (code === 13 || code === 10252 || code === 415 || code === 19 || code === 32) {
+    if (code === 10252 || code === 415 || code === 19 || code === 32) {
       if (v.paused) v.play();
       else v.pause();
+      renderOsdActions();
       showOsd();
       return;
     }
-    if (code === 37 || code === 412) {
-      v.currentTime = Math.max(0, v.currentTime - 15);
-      showOsd();
+    if (code === 10233) {
+      playNextVideo();
       return;
     }
-    if (code === 39 || code === 417) {
-      v.currentTime = Math.min(v.duration || 999999, v.currentTime + 15);
-      showOsd();
+    if (code === 412) {
+      seekWithAcceleration(-1);
       return;
     }
+    if (code === 417) {
+      seekWithAcceleration(1);
+      return;
+    }
+
+    if (state.osdFocused) {
+      if (code === 37) {
+        state.osdBtnIndex = (state.osdBtnIndex + 5) % 6;
+        renderOsdActions();
+        showOsd();
+      } else if (code === 39) {
+        state.osdBtnIndex = (state.osdBtnIndex + 1) % 6;
+        renderOsdActions();
+        showOsd();
+      } else if (code === 40) {
+        state.osdFocused = false;
+        renderOsdActions();
+        showOsd();
+      } else if (code === 13) {
+        activateOsdButton();
+      }
+      return;
+    }
+
     if (code === 38) {
-      cycleQuality(1);
+      state.osdFocused = true;
+      renderOsdActions();
+      showOsd();
       return;
     }
-    if (code === 40) {
-      cycleQuality(-1);
+    if (code === 37) {
+      seekWithAcceleration(-1);
+      return;
+    }
+    if (code === 39) {
+      seekWithAcceleration(1);
+      return;
+    }
+    if (code === 13) {
+      if (v.paused) v.play();
+      else v.pause();
+      renderOsdActions();
+      showOsd();
       return;
     }
     showOsd();
   }
 
+  function getKbRowLength(rowIndex) {
+    if (rowIndex === 0) return QUICK_CHIPS.length;
+    var layout = state.kbLang === 'RU' ? KB_RU : KB_EN;
+    return layout[rowIndex - 1].length;
+  }
+
   function handleKeyboardKey(code) {
     var layout = state.kbLang === 'RU' ? KB_RU : KB_EN;
+    var totalRows = layout.length + 1;
     if (code === 10009 || code === 27 || code === 8) {
       state.focusZone = 'sidebar';
       renderSidebar();
@@ -549,36 +1122,49 @@
     if (code === 38) {
       if (state.kbRow > 0) {
         state.kbRow--;
-        state.kbCol = Math.min(state.kbCol, layout[state.kbRow].length - 1);
+        state.kbCol = Math.min(state.kbCol, getKbRowLength(state.kbRow) - 1);
       }
     } else if (code === 40) {
-      if (state.kbRow < layout.length - 1) {
+      if (state.kbRow < totalRows - 1) {
         state.kbRow++;
-        state.kbCol = Math.min(state.kbCol, layout[state.kbRow].length - 1);
+        state.kbCol = Math.min(state.kbCol, getKbRowLength(state.kbRow) - 1);
       } else if (state.videos.length > 0) {
+        state.kbCollapsed = true;
         state.focusZone = 'grid';
       }
     } else if (code === 37) {
       if (state.kbCol > 0) state.kbCol--;
       else state.focusZone = 'sidebar';
     } else if (code === 39) {
-      if (state.kbCol < layout[state.kbRow].length - 1) state.kbCol++;
+      if (state.kbCol < getKbRowLength(state.kbRow) - 1) state.kbCol++;
     } else if (code === 13) {
-      var key = layout[state.kbRow][state.kbCol];
-      if (key === '⌫') {
-        state.searchQuery = state.searchQuery.slice(0, -1);
-      } else if (key === 'ПРОБЕЛ') {
-        state.searchQuery += ' ';
-      } else if (key === 'ОЧИСТИТЬ') {
-        state.searchQuery = '';
-      } else if (key === 'EN' || key === 'RU') {
-        state.kbLang = key;
-        state.kbCol = 0;
-      } else if (key === 'ИСКАТЬ') {
+      if (state.kbRow === 0) {
+        state.searchQuery = QUICK_CHIPS[state.kbCol];
+        state.kbCollapsed = true;
         loadCategory('search', 1, true);
         state.focusZone = 'grid';
       } else {
-        state.searchQuery += key;
+        var key = layout[state.kbRow - 1][state.kbCol];
+        if (key === '⌫') {
+          state.searchQuery = state.searchQuery.slice(0, -1);
+        } else if (key === 'ПРОБЕЛ') {
+          state.searchQuery += ' ';
+        } else if (key === 'ОЧИСТИТЬ') {
+          state.searchQuery = '';
+        } else if (key === 'EN' || key === 'RU') {
+          state.kbLang = key;
+          state.kbCol = 0;
+        } else if (key === 'ИСКАТЬ') {
+          if (state.searchQuery.trim()) {
+            state.kbCollapsed = true;
+            loadCategory('search', 1, true);
+            state.focusZone = 'grid';
+          } else {
+            showToast('Введите текст для поиска');
+          }
+        } else {
+          state.searchQuery += key;
+        }
       }
     }
     renderSidebar();
@@ -586,20 +1172,57 @@
     renderGrid();
   }
 
-  function exitApp() {
+  function exitTizenApp() {
     try {
       if (window.tizen && window.tizen.application) {
         window.tizen.application.getCurrentApplication().exit();
         return;
       }
     } catch (e) {}
-    try { window.close(); } catch (e) {}
-    try { window.history.back(); } catch (e) {}
+    try { window.close(); } catch (e2) {}
+    try { window.history.back(); } catch (e3) {}
+  }
+
+  function openExitModal() {
+    state.prevFocusZone = state.focusZone;
+    state.focusZone = 'exitModal';
+    state.exitModalIndex = 0;
+    renderExitModal();
+  }
+
+  function handleExitModalKey(code) {
+    if (code === 10009 || code === 27 || code === 8) {
+      state.focusZone = state.prevFocusZone || 'sidebar';
+      renderExitModal();
+      renderSidebar();
+      renderGrid();
+      return;
+    }
+    if (code === 38) {
+      state.exitModalIndex = (state.exitModalIndex + EXIT_OPTIONS.length - 1) % EXIT_OPTIONS.length;
+      renderExitModal();
+    } else if (code === 40) {
+      state.exitModalIndex = (state.exitModalIndex + 1) % EXIT_OPTIONS.length;
+      renderExitModal();
+    } else if (code === 13) {
+      var opt = EXIT_OPTIONS[state.exitModalIndex];
+      if (opt.id === 'tizenbrew') {
+        if (window.history.length > 1) window.history.back();
+        else exitTizenApp();
+      } else if (opt.id === 'close') {
+        exitTizenApp();
+      } else {
+        state.focusZone = state.prevFocusZone || 'sidebar';
+        renderExitModal();
+        renderSidebar();
+        renderGrid();
+      }
+    }
   }
 
   function handleSidebarKey(code) {
     if (code === 10009 || code === 27 || code === 8) {
-      exitApp();
+      openExitModal();
       return;
     }
     if (code === 38) {
@@ -607,17 +1230,25 @@
     } else if (code === 40) {
       if (state.sidebarIndex < CATEGORIES.length - 1) state.sidebarIndex++;
     } else if (code === 39) {
-      if (state.activeCategory === 'search') state.focusZone = 'keyboard';
-      else if (state.videos.length > 0) state.focusZone = 'grid';
+      if (state.activeCategory === 'search') {
+        state.focusZone = state.kbCollapsed && state.videos.length > 0 ? 'grid' : 'keyboard';
+      } else if (state.videos.length > 0) {
+        state.focusZone = 'grid';
+      }
     } else if (code === 13) {
       var cat = CATEGORIES[state.sidebarIndex];
       if (cat.id === 'exit') {
-        exitApp();
+        openExitModal();
         return;
+      }
+      if (cat.id === 'search') {
+        state.kbCollapsed = false;
+        state.kbRow = 0;
+        state.kbCol = 0;
       }
       loadCategory(cat.id, 1, true);
       if (cat.id === 'search') state.focusZone = 'keyboard';
-      else if (state.videos.length > 0) state.focusZone = 'grid';
+      else state.focusZone = 'grid';
     }
     renderSidebar();
     renderKeyboard();
@@ -644,7 +1275,10 @@
       if (state.gridIndex - cols >= 0) {
         state.gridIndex -= cols;
       } else if (state.activeCategory === 'search') {
+        state.kbCollapsed = false;
         state.focusZone = 'keyboard';
+      } else {
+        state.focusZone = 'sidebar';
       }
     } else if (code === 40) {
       if (state.gridIndex + cols < state.videos.length) {
@@ -656,7 +1290,9 @@
         loadCategory(state.activeCategory, state.page + 1, false);
       }
     } else if (code === 13) {
-      playVideo(state.videos[state.gridIndex]);
+      if (state.videos[state.gridIndex]) {
+        playVideo(state.videos[state.gridIndex]);
+      }
       return;
     }
     renderSidebar();
@@ -664,19 +1300,69 @@
     renderGrid();
   }
 
-  document.addEventListener('keydown', function (e) {
-    var code = e.keyCode;
-    var isBack = (code === 10009 || code === 27 || code === 8);
-    if (code === 37 || code === 38 || code === 39 || code === 40 || code === 13) {
-      e.preventDefault();
-    } else if (isBack && state.focusZone !== 'sidebar') {
-      e.preventDefault();
+  function handleColorHotkeys(code) {
+    if (state.focusZone === 'player' || state.focusZone === 'exitModal') return false;
+    if (code === 403) { // Red -> В топе
+      state.sidebarIndex = 0;
+      state.focusZone = 'grid';
+      loadCategory('top', 1, true);
+      showToast('В топе');
+      return true;
     }
-    if (state.focusZone === 'player') handlePlayerKey(code);
+    if (code === 404) { // Green -> Обновить
+      loadCategory(state.activeCategory, 1, true);
+      showToast('Обновлено');
+      return true;
+    }
+    if (code === 405) { // Yellow -> Канал автора
+      if (state.videos[state.gridIndex]) {
+        openAuthorChannel(state.videos[state.gridIndex]);
+      }
+      return true;
+    }
+    if (code === 406) { // Blue -> Поиск
+      state.sidebarIndex = 1;
+      state.kbCollapsed = false;
+      state.kbRow = 0;
+      state.kbCol = 0;
+      state.focusZone = 'keyboard';
+      loadCategory('search', 1, true);
+      return true;
+    }
+    return false;
+  }
+
+  function dispatchKey(code) {
+    var isBack = (code === 10009 || code === 27 || code === 8);
+    if (isBack) {
+      var now = Date.now();
+      if (now - state.lastBackTs < 200) return;
+      state.lastBackTs = now;
+    }
+    if (handleColorHotkeys(code)) return;
+
+    if (state.focusZone === 'exitModal') handleExitModalKey(code);
+    else if (state.focusZone === 'player') handlePlayerKey(code);
     else if (state.focusZone === 'keyboard') handleKeyboardKey(code);
     else if (state.focusZone === 'sidebar') handleSidebarKey(code);
     else if (state.focusZone === 'grid') handleGridKey(code);
+  }
+
+  document.addEventListener('keydown', function (e) {
+    var code = e.keyCode;
+    if (code === 37 || code === 38 || code === 39 || code === 40 || code === 13 || code === 10009 || code === 27 || code === 8 ||
+        code === 403 || code === 404 || code === 405 || code === 406) {
+      e.preventDefault();
+    }
+    dispatchKey(code);
   }, true);
+
+  window.addEventListener('tizenhwkey', function (e) {
+    if (e && e.keyName === 'back') {
+      try { e.preventDefault(); } catch (err) {}
+      dispatchKey(10009);
+    }
+  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', buildUI);
