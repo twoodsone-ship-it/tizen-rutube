@@ -1,0 +1,18 @@
+{
+  "name": "tizen-rutube",
+  "appName": "TizenRuTube",
+  "version": "1.0.0",
+  "description": "Ad-free RuTube TV client module for TizenBrew",
+  "packageType": "mods",
+  "websiteURL": "https://rutube.ru/",
+  "main": "dist/userScript.js",
+  "keys": [
+    "MediaPlayPause",
+    "MediaPlay",
+    "MediaPause",
+    "MediaStop",
+    "MediaFastForward",
+    "MediaRewind"
+  ],
+  "license": "MIT"
+}
