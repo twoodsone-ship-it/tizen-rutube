@@ -9,6 +9,8 @@
     { id: 'top', name: 'В топе', icon: '🔥', url: 'https://rutube.ru/api/tags/video/6716/?sort=tagged_d&show_hidden_videos=False' },
     { id: 'search', name: 'Поиск', icon: '🔍', url: null },
     { id: 'history', name: 'История', icon: '🕒', url: null },
+    { id: 'favorites', name: 'Избранное', icon: '⭐', url: null },
+    { id: 'subs', name: 'Подписки', icon: '📌', url: null },
     { id: 'live', name: 'Прямой эфир (ТВ)', icon: '📡', url: 'https://rutube.ru/api/tags/video/5979/?sort=tagged_d&show_hidden_videos=False' },
     { id: 'movies', name: 'Фильмы', icon: '🎬', url: 'https://rutube.ru/api/tags/video/7487/?sort=tagged_d&show_hidden_videos=False' },
     { id: 'serials', name: 'Сериалы', icon: '🎞️', url: 'https://rutube.ru/api/video/category/5/?show_hidden_videos=False' },
@@ -57,13 +59,16 @@
   ];
 
   var state = {
-    focusZone: 'grid', // 'sidebar' | 'grid' | 'keyboard' | 'player' | 'epDrawer' | 'exitModal'
+    focusZone: 'grid', // 'sidebar' | 'seasonBar' | 'grid' | 'keyboard' | 'player' | 'epDrawer' | 'cardMenu' | 'exitModal'
     prevFocusZone: 'sidebar',
     sidebarIndex: 0,
     activeCategory: 'top',
     channelId: null,
     channelName: '',
     seriesTitle: '',
+    availableSeasons: [],
+    activeSeason: null,
+    seasonBarIndex: 0,
     gridIndex: 0,
     videos: [],
     page: 1,
@@ -71,9 +76,12 @@
     loading: false,
     searchQuery: '',
     kbLang: 'RU',
-    kbRow: 0, // 0 = quick chips, 1..5 = KB rows
+    kbRow: 0, // 0 = quick/autocomplete chips, 1..5 = KB rows
     kbCol: 0,
     kbCollapsed: false,
+    dynamicChips: QUICK_CHIPS.slice(),
+    recentSearches: [],
+    acTimer: null,
     hls: null,
     currentVideo: null,
     currentIsLive: false,
@@ -87,16 +95,43 @@
     seriesCache: {},
     qualityList: [],
     currentLevel: -1,
+    prefQuality: 0,
     speedIndex: 0,
+    sleepMinutes: 0,
+    sleepTimer: null,
     seekStepTs: 0,
     seekAccelCount: 0,
     lastPosSaveTs: 0,
     lastBackTs: 0,
+    okHoldTimer: null,
+    okHoldArmed: false,
+    okHoldTriggered: false,
+    cardMenuIndex: 0,
+    cardMenuOptions: [],
+    cardMenuVideo: null,
     exitModalIndex: 0,
     history: [],
+    favorites: [],
+    subs: [],
     positions: {},
     clockTimer: null
   };
+
+  function serializeVideo(video) {
+    return {
+      id: video.id,
+      title: video.title,
+      thumbnail_url: video.thumbnail_url,
+      duration: video.duration,
+      hits: video.hits,
+      created_ts: video.created_ts,
+      publication_ts: video.publication_ts,
+      is_livestream: Boolean(video.is_livestream),
+      pg_rating: video.pg_rating || null,
+      author: video.author || null,
+      tv_show: video.tv_show || null
+    };
+  }
 
   function loadStorage() {
     try {
@@ -107,26 +142,160 @@
       var p = localStorage.getItem('tizen_rutube_positions');
       if (p) state.positions = JSON.parse(p) || {};
     } catch (e2) {}
+    try {
+      var f = localStorage.getItem('tizen_rutube_favorites');
+      if (f) state.favorites = JSON.parse(f) || [];
+    } catch (e3) {}
+    try {
+      var s = localStorage.getItem('tizen_rutube_subs');
+      if (s) state.subs = JSON.parse(s) || [];
+    } catch (e4) {}
+    try {
+      var q = localStorage.getItem('tizen_rutube_searches');
+      if (q) state.recentSearches = JSON.parse(q) || [];
+    } catch (e5) {}
+    try {
+      var pq = localStorage.getItem('tizen_rutube_pref_quality');
+      if (pq) state.prefQuality = parseInt(pq, 10) || 0;
+    } catch (e6) {}
+  }
+
+  function isFavorite(videoId) {
+    if (!videoId) return false;
+    for (var i = 0; i < state.favorites.length; i++) {
+      if (state.favorites[i] && state.favorites[i].id === videoId) return true;
+    }
+    return false;
+  }
+
+  function isSeriesFavorite(video) {
+    if (!video) return false;
+    if (isFavorite(video.id)) return true;
+    var info = typeof parseSeriesInfo === 'function' ? parseSeriesInfo(video.title) : null;
+    if (!info || !info.isSeries || !info.normBase) return false;
+    for (var i = 0; i < state.favorites.length; i++) {
+      var fav = state.favorites[i];
+      if (!fav) continue;
+      if (video.tv_show && fav.tv_show && video.tv_show.id && video.tv_show.id === fav.tv_show.id) return true;
+      var favInfo = parseSeriesInfo(fav.title);
+      if (favInfo.isSeries && favInfo.normBase && favInfo.normBase === info.normBase) return true;
+    }
+    return false;
+  }
+
+  function syncSeriesProgressInFavorites(video) {
+    if (!video || !state.favorites.length) return;
+    var info = typeof parseSeriesInfo === 'function' ? parseSeriesInfo(video.title) : null;
+    var changed = false;
+    var nextFavs = [];
+    for (var i = 0; i < state.favorites.length; i++) {
+      var fav = state.favorites[i];
+      if (!fav) continue;
+      var sameId = fav.id === video.id;
+      var sameTvShow = Boolean(video.tv_show && fav.tv_show && video.tv_show.id && video.tv_show.id === fav.tv_show.id);
+      var sameSeries = false;
+      if (info && info.isSeries && info.normBase) {
+        var favInfo = parseSeriesInfo(fav.title);
+        if (favInfo.isSeries && favInfo.normBase === info.normBase) sameSeries = true;
+      }
+      if (sameId || sameTvShow || sameSeries) {
+        nextFavs.push(serializeVideo(video));
+        changed = true;
+      } else {
+        nextFavs.push(fav);
+      }
+    }
+    if (changed) {
+      state.favorites = nextFavs;
+      try { localStorage.setItem('tizen_rutube_favorites', JSON.stringify(nextFavs)); } catch (e) {}
+    }
+  }
+
+  function toggleFavorite(video) {
+    if (!video || !video.id) return false;
+    var info = typeof parseSeriesInfo === 'function' ? parseSeriesInfo(video.title) : null;
+    var currentlyFav = isSeriesFavorite(video);
+    var next = [];
+    if (currentlyFav) {
+      for (var i = 0; i < state.favorites.length; i++) {
+        var fav = state.favorites[i];
+        if (!fav) continue;
+        if (fav.id === video.id) continue;
+        if (video.tv_show && fav.tv_show && video.tv_show.id && video.tv_show.id === fav.tv_show.id) continue;
+        if (info && info.isSeries && info.normBase) {
+          var fi = parseSeriesInfo(fav.title);
+          if (fi.isSeries && fi.normBase === info.normBase) continue;
+        }
+        next.push(fav);
+      }
+      state.favorites = next;
+      try { localStorage.setItem('tizen_rutube_favorites', JSON.stringify(next)); } catch (e) {}
+      return false;
+    }
+    next = [serializeVideo(video)].concat(state.favorites.slice(0, 59));
+    state.favorites = next;
+    try { localStorage.setItem('tizen_rutube_favorites', JSON.stringify(next)); } catch (e2) {}
+    return true;
+  }
+
+  function isSubscribed(authorId) {
+    if (!authorId) return false;
+    for (var i = 0; i < state.subs.length; i++) {
+      if (state.subs[i] && state.subs[i].id === authorId) return true;
+    }
+    return false;
+  }
+
+  function toggleSub(author) {
+    if (!author || !author.id) return false;
+    var currentlySub = isSubscribed(author.id);
+    if (currentlySub) {
+      state.subs = state.subs.filter(function (s) { return s && s.id !== author.id; });
+      try { localStorage.setItem('tizen_rutube_subs', JSON.stringify(state.subs)); } catch (e) {}
+      return false;
+    }
+    var item = {
+      id: author.id,
+      name: author.name || 'Канал #' + author.id,
+      avatar_url: author.avatar_url || ''
+    };
+    state.subs = [item].concat(state.subs.filter(function (s) { return s && s.id !== author.id; }));
+    if (state.subs.length > 50) state.subs = state.subs.slice(0, 50);
+    try { localStorage.setItem('tizen_rutube_subs', JSON.stringify(state.subs)); } catch (e2) {}
+    return true;
+  }
+
+  function removeFromHistory(videoId) {
+    if (!videoId) return;
+    state.history = state.history.filter(function (v) { return v && v.id !== videoId; });
+    try { localStorage.setItem('tizen_rutube_history', JSON.stringify(state.history)); } catch (e) {}
+  }
+
+  function saveRecentSearch(q) {
+    var clean = String(q || '').replace(/^\s+|\s+$/g, '');
+    if (!clean) return;
+    var list = state.recentSearches.filter(function (x) {
+      return String(x).toLowerCase() !== clean.toLowerCase();
+    });
+    list.unshift(clean);
+    if (list.length > 10) list = list.slice(0, 10);
+    state.recentSearches = list;
+    try { localStorage.setItem('tizen_rutube_searches', JSON.stringify(list)); } catch (e) {}
+  }
+
+  function savePrefQuality(height) {
+    state.prefQuality = height ? parseInt(height, 10) || 0 : 0;
+    try { localStorage.setItem('tizen_rutube_pref_quality', String(state.prefQuality)); } catch (e) {}
   }
 
   function saveHistory(video) {
     try {
       var list = state.history.filter(function (v) { return v.id !== video.id; });
-      list.unshift({
-        id: video.id,
-        title: video.title,
-        thumbnail_url: video.thumbnail_url,
-        duration: video.duration,
-        hits: video.hits,
-        created_ts: video.created_ts,
-        publication_ts: video.publication_ts,
-        is_livestream: Boolean(video.is_livestream),
-        pg_rating: video.pg_rating || null,
-        author: video.author || null
-      });
+      list.unshift(serializeVideo(video));
       if (list.length > 60) list = list.slice(0, 60);
       state.history = list;
       localStorage.setItem('tizen_rutube_history', JSON.stringify(list));
+      syncSeriesProgressInFavorites(video);
     } catch (e) {}
   }
 
@@ -304,6 +473,11 @@
       '.tr-kb-key.wide { flex: 2.1; }',
       '.tr-kb-key.med { flex: 1.45; }',
       '.tr-kb-key.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; font-weight: 800; }',
+      '#tr-season-bar { display: none; flex-direction: row; flex-wrap: wrap; align-items: center; margin-bottom: 0.7rem; flex-shrink: 0; }',
+      '#tr-season-bar.visible { display: flex; }',
+      '.tr-season-pill { padding: 0.45rem 1.05rem; margin-right: 0.55rem; margin-bottom: 0.3rem; background: #151e30; border: 0.18rem solid #26334d; border-radius: 0.55rem; font-size: 1.15rem; font-weight: 700; color: #cbd5e1; white-space: nowrap; }',
+      '.tr-season-pill.active { border-color: #22c55e; background: #142a25; color: #4ade80; }',
+      '.tr-season-pill.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; font-weight: 800; }',
       '#tr-grid { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 24.6rem; grid-gap: 1.35rem; overflow-y: auto; padding: 0.35rem 0.45rem 2rem; }',
       '.tr-card { background: #131b2b; border-radius: 0.85rem; overflow: hidden; border: 0.25rem solid #1e293b; display: block; height: 24.6rem; }',
       '.tr-card.focused { border-color: #38bdf8; background: #1e293b; box-shadow: 0 0 0 0.2rem rgba(56, 189, 248, 0.35); }',
@@ -318,6 +492,10 @@
       '.tr-card-meta { display: flex; flex-direction: row; justify-content: space-between; align-items: center; font-size: 1rem; color: #cbd5e1; }',
       '.tr-card-author { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 0.6rem; }',
       '.tr-card-stat { white-space: nowrap; color: #94a3b8; flex-shrink: 0; }',
+      '.tr-ch-thumb-box { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; background: linear-gradient(135deg, #0f172a, #1e293b); }',
+      '.tr-ch-avatar { width: 6.8rem; height: 6.8rem; border-radius: 50%; object-fit: cover; border: 0.22rem solid #38bdf8; margin-bottom: 0.65rem; background: #090d16; }',
+      '.tr-ch-initial { width: 6.8rem; height: 6.8rem; border-radius: 50%; border: 0.22rem solid #38bdf8; background: #0284c7; color: #ffffff; font-size: 2.7rem; font-weight: 800; display: flex; align-items: center; justify-content: center; margin-bottom: 0.65rem; }',
+      '.tr-ch-badge { font-size: 1rem; color: #38bdf8; font-weight: 800; letter-spacing: 0.06rem; }',
       '#tr-footer { padding-top: 0.6rem; border-top: 0.08rem solid #1e293b; font-size: 1.05rem; color: #94a3b8; display: flex; flex-direction: row; justify-content: space-between; flex-shrink: 0; }',
       '#tr-footer span { margin-right: 0.8rem; }',
       '#tr-footer span:last-child { margin-right: 0; }',
@@ -333,15 +511,20 @@
       '#tr-progress-bg { width: 100%; height: 0.65rem; background: rgba(255,255,255,0.25); border-radius: 0.35rem; overflow: hidden; margin-bottom: 0.9rem; }',
       '#tr-progress-fill { height: 100%; width: 0%; background: #38bdf8; }',
       '#tr-osd-row { display: flex; flex-direction: row; justify-content: space-between; align-items: center; font-size: 1.35rem; color: #e2e8f0; margin-bottom: 0.9rem; }',
-      '#tr-osd-actions { display: flex; flex-direction: row; align-items: center; }',
-      '.tr-osd-btn { padding: 0.65rem 1rem; margin-right: 0.65rem; background: rgba(30, 41, 59, 0.9); border: 0.18rem solid #334155; border-radius: 0.6rem; font-size: 1.15rem; color: #e2e8f0; font-weight: 700; white-space: nowrap; }',
+      '#tr-osd-actions { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; }',
+      '.tr-osd-btn { padding: 0.58rem 0.9rem; margin-right: 0.55rem; margin-bottom: 0.4rem; background: rgba(30, 41, 59, 0.9); border: 0.18rem solid #334155; border-radius: 0.6rem; font-size: 1.1rem; color: #e2e8f0; font-weight: 700; white-space: nowrap; }',
       '.tr-osd-btn:last-child { margin-right: 0; }',
       '.tr-osd-btn.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; }',
       '#tr-ep-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: 34rem; background: rgba(11, 15, 25, 0.96); border-left: 0.2rem solid #38bdf8; z-index: 20; display: none; flex-direction: column; padding: 1.6rem 1.4rem; }',
       '#tr-ep-drawer.visible { display: flex; }',
-      '#tr-ep-header { padding-bottom: 1rem; border-bottom: 0.1rem solid #1e293b; margin-bottom: 0.9rem; flex-shrink: 0; }',
+      '#tr-ep-header { padding-bottom: 0.9rem; border-bottom: 0.1rem solid #1e293b; margin-bottom: 0.9rem; flex-shrink: 0; }',
       '#tr-ep-heading { font-size: 1.8rem; font-weight: 800; color: #ffffff; margin-bottom: 0.25rem; }',
       '#tr-ep-sub { font-size: 1.15rem; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+      '#tr-ep-seasons { display: none; flex-direction: row; flex-wrap: wrap; margin-top: 0.7rem; }',
+      '#tr-ep-seasons.visible { display: flex; }',
+      '.tr-ep-sp { padding: 0.35rem 0.75rem; margin-right: 0.45rem; margin-bottom: 0.3rem; background: #151e30; border: 0.16rem solid #26334d; border-radius: 0.45rem; font-size: 1.02rem; font-weight: 700; color: #94a3b8; }',
+      '.tr-ep-sp.active { border-color: #ffffff; background: #0284c7; color: #ffffff; }',
+      '#tr-ep-hint { font-size: 0.95rem; color: #64748b; margin-top: 0.35rem; }',
       '#tr-ep-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; padding-right: 0.25rem; }',
       '.tr-ep-item { padding: 0.85rem 1rem; margin-bottom: 0.55rem; background: #151e30; border: 0.18rem solid transparent; border-radius: 0.7rem; display: flex; flex-direction: column; flex-shrink: 0; }',
       '.tr-ep-item.active { border-color: #22c55e; background: #142a25; }',
@@ -360,6 +543,14 @@
       '.tr-exit-btn { padding: 0.95rem 1.2rem; margin-bottom: 0.75rem; background: #1e293b; border: 0.2rem solid transparent; border-radius: 0.75rem; font-size: 1.4rem; font-weight: 700; color: #f8fafc; text-align: center; }',
       '.tr-exit-btn:last-child { margin-bottom: 0; }',
       '.tr-exit-btn.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; }',
+      '#tr-card-menu { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(5, 8, 15, 0.86); z-index: 1000001; display: none; align-items: center; justify-content: center; }',
+      '#tr-card-menu.visible { display: flex; }',
+      '#tr-card-menu-card { width: 42rem; background: #121a2b; border: 0.2rem solid #38bdf8; border-radius: 1.1rem; padding: 1.8rem 2rem; display: flex; flex-direction: column; }',
+      '#tr-cm-title { font-size: 1.65rem; font-weight: 800; color: #ffffff; margin-bottom: 0.45rem; text-align: center; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }',
+      '#tr-cm-sub { font-size: 1.1rem; color: #94a3b8; margin-bottom: 1.25rem; text-align: center; }',
+      '.tr-cm-btn { padding: 0.85rem 1.2rem; margin-bottom: 0.6rem; background: #1e293b; border: 0.2rem solid transparent; border-radius: 0.7rem; font-size: 1.32rem; font-weight: 700; color: #f8fafc; text-align: center; }',
+      '.tr-cm-btn:last-child { margin-bottom: 0; }',
+      '.tr-cm-btn.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; }',
       '#tr-toast { position: fixed; top: 1.8rem; right: 2.2rem; background: rgba(15, 23, 42, 0.96); border: 0.18rem solid #38bdf8; color: #ffffff; padding: 0.85rem 1.5rem; border-radius: 0.75rem; font-size: 1.35rem; font-weight: 700; z-index: 1000002; display: none; }'
     ].join('\n');
 
@@ -397,6 +588,7 @@
   function buildUI() {
     try { window.stop(); } catch (e) {}
     loadStorage();
+    buildIdleChips();
 
     document.head.innerHTML = '<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"><title>TizenRuTube</title>';
     document.body.innerHTML = '';
@@ -429,9 +621,10 @@
       '    </div>',
       '    <div id="tr-kb-wrap"></div>',
       '  </div>',
+      '  <div id="tr-season-bar"></div>',
       '  <div id="tr-grid"></div>',
       '  <div id="tr-footer">',
-      '    <span>OK: Смотреть</span>',
+      '    <span>OK: Смотреть (удерж. OK: Меню)</span>',
       '    <span>◀ / Назад: Меню</span>',
       '    <span>🔴 Все серии  🟢 Обновить  🟡 Канал автора  🔵 Поиск</span>',
       '  </div>',
@@ -452,6 +645,8 @@
       '    <div id="tr-ep-header">',
       '      <div id="tr-ep-heading">Серии</div>',
       '      <div id="tr-ep-sub"></div>',
+      '      <div id="tr-ep-seasons"></div>',
+      '      <div id="tr-ep-hint">▲▼: Серия | ◀▶: Сезон | OK: Смотреть | Назад: Закрыть</div>',
       '    </div>',
       '    <div id="tr-ep-list"></div>',
       '  </div>',
@@ -461,6 +656,13 @@
       '    <div id="tr-exit-title">Выйти из TizenRuTube?</div>',
       '    <div id="tr-exit-sub">Выберите действие кнопками ▲ ▼ и OK</div>',
       '    <div id="tr-exit-btns"></div>',
+      '  </div>',
+      '</div>',
+      '<div id="tr-card-menu">',
+      '  <div id="tr-card-menu-card">',
+      '    <div id="tr-cm-title"></div>',
+      '    <div id="tr-cm-sub">Выберите действие кнопками ▲ ▼ и OK</div>',
+      '    <div id="tr-cm-btns"></div>',
       '  </div>',
       '</div>',
       '<div id="tr-toast"></div>'
@@ -513,6 +715,84 @@
     if (el) el.textContent = text;
   }
 
+  function getChipsList() {
+    if (state.dynamicChips && state.dynamicChips.length > 0) return state.dynamicChips;
+    return QUICK_CHIPS;
+  }
+
+  function buildIdleChips() {
+    var out = [];
+    var seen = {};
+    var i;
+    for (i = 0; i < state.recentSearches.length && out.length < 5; i++) {
+      var r = String(state.recentSearches[i] || '').trim();
+      var rl = r.toLowerCase();
+      if (r && !seen[rl]) {
+        seen[rl] = true;
+        out.push(r);
+      }
+    }
+    for (i = 0; i < QUICK_CHIPS.length && out.length < 5; i++) {
+      var q = QUICK_CHIPS[i];
+      var ql = q.toLowerCase();
+      if (!seen[ql]) {
+        seen[ql] = true;
+        out.push(q);
+      }
+    }
+    state.dynamicChips = out.length ? out : QUICK_CHIPS.slice();
+  }
+
+  function scheduleAutocomplete() {
+    clearTimeout(state.acTimer);
+    var q = state.searchQuery ? state.searchQuery.trim() : '';
+    if (q.length < 2) {
+      buildIdleChips();
+      if (state.kbRow === 0 && state.kbCol >= getChipsList().length) {
+        state.kbCol = Math.max(0, getChipsList().length - 1);
+      }
+      renderKeyboard();
+      return;
+    }
+    state.acTimer = setTimeout(function () {
+      var sentQ = q;
+      safeFetchJson('https://rutube.ru/api/search/autocomplete/?query=' + encodeURIComponent(sentQ))
+        .then(function (data) {
+          if (!state.searchQuery || state.searchQuery.trim() !== sentQ) return;
+          if (!data) return;
+          var list = [];
+          var seen = {};
+          var pushItem = function (raw) {
+            if (!raw || list.length >= 5) return;
+            var txt = String(raw).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+            var low = txt.toLowerCase();
+            if (txt && !seen[low]) {
+              seen[low] = true;
+              list.push(txt);
+            }
+          };
+          var i;
+          if (data.tv && data.tv.length) {
+            for (i = 0; i < data.tv.length; i++) {
+              pushItem(data.tv[i].name || data.tv[i].title || data.tv[i].value);
+            }
+          }
+          if (data.video && data.video.length) {
+            for (i = 0; i < data.video.length; i++) {
+              pushItem(data.video[i].value || data.video[i].name || data.video[i].title);
+            }
+          }
+          if (list.length > 0) {
+            state.dynamicChips = list;
+            if (state.kbRow === 0 && state.kbCol >= list.length) {
+              state.kbCol = Math.max(0, list.length - 1);
+            }
+            if (state.activeCategory === 'search') renderKeyboard();
+          }
+        });
+    }, 280);
+  }
+
   function renderInfoBar() {
     var titleEl = document.getElementById('tr-info-title');
     var metaEl = document.getElementById('tr-info-meta');
@@ -522,6 +802,12 @@
       if (state.activeCategory === 'search') {
         titleEl.textContent = 'Поиск по RuTube';
         metaEl.textContent = 'Выберите готовый тег или наберите запрос на клавиатуре';
+      } else if (state.activeCategory === 'favorites') {
+        titleEl.textContent = 'Избранное пусто';
+        metaEl.textContent = 'Удерживайте OK на любой карточке или нажмите «В избр.» в плеере';
+      } else if (state.activeCategory === 'subs') {
+        titleEl.textContent = 'Нет подписок';
+        metaEl.textContent = 'Удерживайте OK на видео -> «Подписаться на автора»';
       } else if (state.loading) {
         titleEl.textContent = 'Загрузка...';
         metaEl.textContent = 'Получаем список видео без рекламы';
@@ -536,9 +822,16 @@
     var v = state.videos[idx];
     if (!v) return;
 
+    if (v._isChannelCard) {
+      titleEl.textContent = v.title || 'Канал';
+      metaEl.textContent = 'Подписка на канал  •  OK: открыть видео канала  •  Удерж. OK: меню';
+      return;
+    }
+
     titleEl.textContent = v.title || 'Без названия';
     var parts = [];
     parts.push((v.author && v.author.name) ? v.author.name : 'RuTube');
+    if (isSeriesFavorite(v)) parts.push('⭐ В избранном');
     if (v.is_livestream) {
       parts.push('● ПРЯМОЙ ЭФИР');
     } else if (v.duration) {
@@ -602,13 +895,14 @@
 
     wrap.innerHTML = '';
 
+    var chips = getChipsList();
     var chipsRow = document.createElement('div');
     chipsRow.className = 'tr-chips-row';
-    for (var i = 0; i < QUICK_CHIPS.length; i++) {
+    for (var i = 0; i < chips.length; i++) {
       var chipEl = document.createElement('div');
       chipEl.className = 'tr-chip' +
         (state.focusZone === 'keyboard' && state.kbRow === 0 && state.kbCol === i ? ' focused' : '');
-      chipEl.textContent = QUICK_CHIPS[i];
+      chipEl.textContent = chips[i];
       chipsRow.appendChild(chipEl);
     }
     wrap.appendChild(chipsRow);
@@ -654,10 +948,37 @@
       var isFocused = (state.focusZone === 'grid' && state.gridIndex === i);
       card.className = 'tr-card' + (isFocused ? ' focused' : '');
 
+      if (v._isChannelCard) {
+        var avUrl = (v.author && v.author.avatar_url) ? v.author.avatar_url : '';
+        var initial = (v.title || 'К').charAt(0).toUpperCase();
+        var avHtml = avUrl
+          ? '<img class="tr-ch-avatar" src="' + escHtml(avUrl) + '" alt="" onerror="this.style.display=\'none\'">'
+          : '<div class="tr-ch-initial">' + escHtml(initial) + '</div>';
+        card.innerHTML = [
+          '<div class="tr-thumb-wrap">',
+          '  <div class="tr-ch-thumb-box">',
+          '    ' + avHtml,
+          '    <div class="tr-ch-badge">КАНАЛ</div>',
+          '  </div>',
+          '</div>',
+          '<div class="tr-card-body">',
+          '  <div class="tr-card-title">' + escHtml(v.title || 'Канал') + '</div>',
+          '  <div class="tr-card-meta">',
+          '    <span class="tr-card-author">Подписка</span>',
+          '    <span class="tr-card-stat">OK: Открыть</span>',
+          '  </div>',
+          '</div>'
+        ].join('');
+        grid.appendChild(card);
+        if (isFocused) focusedCard = card;
+        continue;
+      }
+
       var authorName = (v.author && v.author.name) ? v.author.name : 'RuTube';
       var isLive = Boolean(v.is_livestream);
       var durText = isLive ? '● В ЭФИРЕ' : formatDuration(v.duration);
       var viewsText = formatViews(v.hits);
+      var favPrefix = isSeriesFavorite(v) ? '⭐ ' : '';
       var thumb = v.thumbnail_url || '';
 
       var saved = getSavedPosition(v.id);
@@ -676,7 +997,7 @@
         '<div class="tr-card-body">',
         '  <div class="tr-card-title">' + escHtml(v.title || 'Без названия') + '</div>',
         '  <div class="tr-card-meta">',
-        '    <span class="tr-card-author">' + escHtml(authorName) + '</span>',
+        '    <span class="tr-card-author">' + escHtml(favPrefix + authorName) + '</span>',
         '    <span class="tr-card-stat">' + escHtml(viewsText || (isLive ? 'Эфир' : durText)) + '</span>',
         '  </div>',
         '</div>'
@@ -726,6 +1047,11 @@
       if (catId === 'search') sp.classList.add('visible');
       else sp.classList.remove('visible');
     }
+    if (catId !== 'series') {
+      state.availableSeasons = [];
+      state.activeSeason = null;
+      renderSeasonBar();
+    }
     updateInfoBarVisibility();
 
     if (catId === 'history') {
@@ -738,7 +1064,35 @@
       return;
     }
 
+    if (catId === 'favorites') {
+      state.videos = state.favorites.slice();
+      state.hasNext = false;
+      state.gridIndex = 0;
+      setStatus('Избранное: ' + state.videos.length);
+      renderSidebar();
+      renderGrid();
+      return;
+    }
+
+    if (catId === 'subs') {
+      state.videos = state.subs.map(function (s) {
+        return {
+          _isChannelCard: true,
+          id: 'ch:' + s.id,
+          title: s.name || ('Канал #' + s.id),
+          author: { id: s.id, name: s.name || ('Канал #' + s.id), avatar_url: s.avatar_url || '' }
+        };
+      });
+      state.hasNext = false;
+      state.gridIndex = 0;
+      setStatus('Подписки: ' + state.videos.length);
+      renderSidebar();
+      renderGrid();
+      return;
+    }
+
     if (catId === 'search' && !state.searchQuery.trim()) {
+      buildIdleChips();
       state.videos = [];
       state.hasNext = false;
       setStatus('Введите запрос или выберите тег');
@@ -852,6 +1206,7 @@
     if (norm.length < 2) return null;
 
     return {
+      isSeries: true,
       baseTitle: base,
       normBase: norm,
       season: seasonNum,
@@ -874,53 +1229,113 @@
     return 'Серия ' + (fallbackIndex + 1);
   }
 
-  function discoverEpisodes(video, playData, cb) {
+  function getSeriesKeyAndBase(video, playData) {
+    var info = parseSeriesInfo(video && video.title);
+    var tvShowId = (playData && playData.tv_show_id)
+      ? playData.tv_show_id
+      : ((video && video.tv_show && video.tv_show.id) ? video.tv_show.id : null);
+    var authorId = (video && video.author && video.author.id) ? video.author.id : 0;
+    var baseTitle = (info && info.baseTitle)
+      || (playData && playData.tv && playData.tv.name)
+      || (video && video.tv_show && video.tv_show.name)
+      || (video && video.title)
+      || 'Серии';
+    var normBase = info ? info.normBase : normalizeSeriesBase(baseTitle);
+    var seriesKey = tvShowId ? ('tv:' + tvShowId) : ('sr:' + normBase);
+    return {
+      info: info,
+      tvShowId: tvShowId,
+      authorId: authorId,
+      baseTitle: baseTitle,
+      normBase: normBase,
+      seriesKey: seriesKey
+    };
+  }
+
+  function discoverSeries(video, playData, requestedSeason, cb) {
     if (!video || video.is_livestream) {
-      return cb([video], 0, (video && video.title) || '');
+      return cb({
+        episodes: video ? [video] : [],
+        epIndex: 0,
+        seasons: [],
+        activeSeason: null,
+        baseTitle: (video && video.title) || '',
+        title: (video && video.title) || '',
+        seriesKey: ''
+      });
     }
 
-    var info = parseSeriesInfo(video.title);
-    var tvShowId = (playData && playData.tv_show_id) ? playData.tv_show_id : null;
+    var meta = getSeriesKeyAndBase(video, playData);
+    var info = meta.info;
+    var tvShowId = meta.tvShowId;
+    var authorId = meta.authorId;
     var tvEpisode = (playData && playData.episode) ? parseInt(playData.episode, 10) : 0;
     var tvSeason = (playData && playData.season) ? parseInt(playData.season, 10) : 0;
 
     if (!tvShowId && !info) {
-      return cb([video], 0, video.title || '');
+      return cb({
+        episodes: [video],
+        epIndex: 0,
+        seasons: [],
+        activeSeason: null,
+        baseTitle: video.title || '',
+        title: video.title || '',
+        seriesKey: ''
+      });
     }
 
-    var authorId = (video.author && video.author.id) ? video.author.id : 0;
-    var cacheKey = (tvShowId && tvEpisode > 0)
-      ? ('tv:' + tvShowId + ':' + tvSeason)
-      : ('sr:' + info.normBase + ':s' + (info.hasSeason ? info.season : 0) + ':a' + authorId);
+    var videoSeason = (tvShowId && tvSeason > 0) ? tvSeason : (info ? info.season : 1);
+    var targetSeason = requestedSeason ? parseInt(requestedSeason, 10) : videoSeason;
+    if (!targetSeason || targetSeason <= 0) targetSeason = 1;
 
-    var cached = state.seriesCache[cacheKey];
-    if (cached && cached.episodes && cached.episodes.length > 1) {
-      var cachedIdx = -1;
-      for (var ci = 0; ci < cached.episodes.length; ci++) {
-        if (cached.episodes[ci].id === video.id) {
-          cachedIdx = ci;
-          break;
-        }
+    var cached = state.seriesCache[meta.seriesKey];
+    if (cached && cached.seasonsChecked && cached.bySeason && cached.bySeason[targetSeason] && cached.bySeason[targetSeason].length > 0) {
+      var cEps = cached.bySeason[targetSeason].slice();
+      var cIdx = 0;
+      for (var ci = 0; ci < cEps.length; ci++) {
+        if (cEps[ci].id === video.id) { cIdx = ci; break; }
       }
-      if (cachedIdx !== -1) {
-        return cb(cached.episodes.slice(), cachedIdx, cached.title);
-      }
+      var cHasSeasons = cached.seasons.length > 1 || (info && info.hasSeason) || tvSeason > 0;
+      var cLabel = cHasSeasons ? (cached.baseTitle + ' (' + targetSeason + ' сезон)') : cached.baseTitle;
+      return cb({
+        episodes: cEps,
+        epIndex: cIdx,
+        seasons: cached.seasons.slice(),
+        activeSeason: targetSeason,
+        baseTitle: cached.baseTitle,
+        title: cLabel,
+        seriesKey: meta.seriesKey
+      });
     }
 
     var urls = [];
-    if (tvShowId && tvEpisode > 0) {
+    var needSeasonScan = !cached || !cached.seasonsChecked;
+    if (needSeasonScan) {
+      if (tvShowId) {
+        urls.push('https://rutube.ru/api/metainfo/tv/' + tvShowId + '/season/');
+      }
+      if (info && info.baseTitle) {
+        urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(info.baseTitle + ' сезон 1 серия') + '&page=1&limit=30');
+        if (targetSeason >= 4) {
+          urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(info.baseTitle + ' ' + (targetSeason + 1) + ' сезон 1 серия') + '&page=1&limit=15');
+        }
+      }
+    }
+
+    if (tvShowId) {
       var tvUrl = 'https://rutube.ru/api/metainfo/tv/' + tvShowId + '/video/?show_hidden_videos=False&page=1&limit=100';
-      if (tvSeason > 0) tvUrl += '&season=' + tvSeason;
+      if (targetSeason > 0) tvUrl += '&season=' + targetSeason;
       urls.push(tvUrl);
     }
 
     if (info) {
-      var qBase = info.hasSeason ? (info.baseTitle + ' ' + info.season + ' сезон серия') : (info.baseTitle + ' серия');
+      var useSeasonInQuery = Boolean(info.hasSeason || requestedSeason || targetSeason > 1);
+      var qBase = useSeasonInQuery ? (info.baseTitle + ' ' + targetSeason + ' сезон серия') : (info.baseTitle + ' серия');
       urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(qBase) + '&page=1&limit=30');
       urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(qBase) + '&page=2&limit=30');
-      if (info.episode > 15) {
-        var prevQ = (info.hasSeason ? (info.baseTitle + ' ' + info.season + ' сезон ') : (info.baseTitle + ' ')) + (info.episode - 1) + ' серия';
-        var nextQ = (info.hasSeason ? (info.baseTitle + ' ' + info.season + ' сезон ') : (info.baseTitle + ' ')) + (info.episode + 1) + ' серия';
+      if (!requestedSeason && info.episode > 15) {
+        var prevQ = (info.hasSeason ? (info.baseTitle + ' ' + targetSeason + ' сезон ') : (info.baseTitle + ' ')) + (info.episode - 1) + ' серия';
+        var nextQ = (info.hasSeason ? (info.baseTitle + ' ' + targetSeason + ' сезон ') : (info.baseTitle + ' ')) + (info.episode + 1) + ' серия';
         urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(prevQ) + '&page=1&limit=15');
         urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(nextQ) + '&page=1&limit=15');
       }
@@ -928,126 +1343,276 @@
 
     var promises = urls.map(function (u) { return safeFetchJson(u); });
     Promise.all(promises).then(function (responses) {
+      var seasonsMap = {};
+      if (cached && cached.seasons) {
+        for (var es = 0; es < cached.seasons.length; es++) {
+          seasonsMap[cached.seasons[es]] = true;
+        }
+      }
+      if ((info && info.hasSeason) || tvSeason > 0 || requestedSeason) {
+        seasonsMap[targetSeason] = true;
+      }
+
       var candidates = [];
       for (var r = 0; r < responses.length; r++) {
         var res = responses[r];
-        if (res && res.results && res.results.length) {
+        if (!res) continue;
+        if (Array.isArray(res)) {
+          for (var si = 0; si < res.length; si++) {
+            var sObj = res[si];
+            if (sObj && sObj.number && parseInt(sObj.number, 10) > 0) {
+              seasonsMap[parseInt(sObj.number, 10)] = true;
+            }
+          }
+        } else if (res.results && res.results.length) {
           for (var j = 0; j < res.results.length; j++) {
             candidates.push(res.results[j]);
           }
         }
       }
 
-      if (cached && cached.episodes) {
-        for (var k = 0; k < cached.episodes.length; k++) {
-          candidates.push(cached.episodes[k]);
+      if (cached && cached.bySeason && cached.bySeason[targetSeason]) {
+        for (var k = 0; k < cached.bySeason[targetSeason].length; k++) {
+          candidates.push(cached.bySeason[targetSeason][k]);
         }
       }
-      candidates.push(video);
+      if (!requestedSeason || targetSeason === videoSeason) {
+        candidates.push(video);
+      }
 
       var matched = [];
-      var sameAuthorCount = 0;
+      var sameAuthorInTarget = 0;
       for (var m = 0; m < candidates.length; m++) {
         var item = candidates[m];
         if (!item || !item.id || item.is_livestream) continue;
         var itemInfo = parseSeriesInfo(item.title);
+        if (itemInfo && itemInfo.episode && itemInfo.normBase === meta.normBase && itemInfo.hasSeason) {
+          seasonsMap[itemInfo.season] = true;
+        }
+
         if (tvShowId && tvEpisode > 0 && !info) {
-          matched.push({ item: item, season: itemInfo ? itemInfo.season : (tvSeason || 1), episode: itemInfo ? itemInfo.episode : (m + 1) });
+          matched.push({ item: item, season: itemInfo ? itemInfo.season : targetSeason, episode: itemInfo ? itemInfo.episode : (m + 1) });
           continue;
         }
         if (!itemInfo || !itemInfo.episode) continue;
-        if (itemInfo.normBase !== info.normBase) continue;
-        if (info.hasSeason && itemInfo.hasSeason && itemInfo.season !== info.season) continue;
-        if (authorId && item.author && item.author.id === authorId) sameAuthorCount++;
-        matched.push({ item: item, season: itemInfo.season, episode: itemInfo.episode });
+        if (itemInfo.normBase !== meta.normBase) continue;
+        if (itemInfo.hasSeason && itemInfo.season !== targetSeason) continue;
+        if (!itemInfo.hasSeason && targetSeason > 1) continue;
+
+        if (authorId && item.author && item.author.id === authorId) sameAuthorInTarget++;
+        matched.push({ item: item, season: targetSeason, episode: itemInfo.episode });
       }
 
-      if (authorId && sameAuthorCount >= 2) {
+      if (authorId && sameAuthorInTarget >= 2) {
         matched = matched.filter(function (entry) {
-          return entry.item.id === video.id || (entry.item.author && entry.item.author.id === authorId);
+          return (!requestedSeason && entry.item.id === video.id) || (entry.item.author && entry.item.author.id === authorId);
         });
       }
 
-      var byKey = {};
+      var byEp = {};
       for (var d = 0; d < matched.length; d++) {
         var ent = matched[d];
-        var epKey = ent.season + ':' + ent.episode;
-        var prev = byKey[epKey];
-        if (!prev || ent.item.id === video.id) {
-          byKey[epKey] = ent;
+        var prev = byEp[ent.episode];
+        var prevScore = prev ? ((prev.item.id === video.id ? 4 : 0) + ((authorId && prev.item.author && prev.item.author.id === authorId) ? 2 : 0)) : -1;
+        var curScore = (ent.item.id === video.id ? 4 : 0) + ((authorId && ent.item.author && ent.item.author.id === authorId) ? 2 : 0);
+        if (!prev || curScore > prevScore || (curScore === prevScore && (ent.item.hits || 0) > (prev.item.hits || 0))) {
+          byEp[ent.episode] = ent;
         }
       }
 
       var unique = [];
-      var epKeys = Object.keys(byKey);
+      var epKeys = Object.keys(byEp);
       for (var ek = 0; ek < epKeys.length; ek++) {
-        unique.push(byKey[epKeys[ek]]);
+        unique.push(byEp[epKeys[ek]]);
       }
-
       unique.sort(function (a, b) {
-        return (a.season * 100000 + a.episode) - (b.season * 100000 + b.episode);
+        return a.episode - b.episode;
       });
 
       var finalEps = unique.map(function (u) { return u.item; });
-      if (!finalEps.length) finalEps = [video];
+      if (!finalEps.length && (!requestedSeason || targetSeason === videoSeason)) {
+        finalEps = [video];
+      }
 
-      var activeIdx = -1;
-      for (var fi = 0; fi < finalEps.length; fi++) {
-        if (finalEps[fi].id === video.id) {
-          activeIdx = fi;
-          break;
+      var activeIdx = 0;
+      if (finalEps.length && (!requestedSeason || targetSeason === videoSeason)) {
+        var foundIdx = -1;
+        for (var fi = 0; fi < finalEps.length; fi++) {
+          if (finalEps[fi].id === video.id) { foundIdx = fi; break; }
+        }
+        if (foundIdx !== -1) {
+          activeIdx = foundIdx;
+        } else {
+          finalEps.unshift(video);
+          activeIdx = 0;
         }
       }
-      if (activeIdx === -1) {
-        finalEps.unshift(video);
-        activeIdx = 0;
-      }
 
-      var seriesLabel = info
-        ? (info.hasSeason ? (info.baseTitle + ' (' + info.season + ' сезон)') : info.baseTitle)
-        : ((playData && playData.tv && playData.tv.name) ? playData.tv.name : (video.title || 'Серии'));
+      var seasonNums = Object.keys(seasonsMap).map(function (x) { return parseInt(x, 10); }).filter(function (n) { return n > 0; });
+      if (!seasonNums.length) seasonNums = [targetSeason];
+      seasonNums.sort(function (a, b) { return a - b; });
 
-      if (finalEps.length > 1) {
-        state.seriesCache[cacheKey] = {
-          title: seriesLabel,
-          episodes: finalEps.slice()
+      var hasMulti = seasonNums.length > 1 || (info && info.hasSeason) || tvSeason > 0;
+      var seriesLabel = hasMulti ? (meta.baseTitle + ' (' + targetSeason + ' сезон)') : meta.baseTitle;
+
+      if (!cached) {
+        cached = {
+          seriesKey: meta.seriesKey,
+          baseTitle: meta.baseTitle,
+          normBase: meta.normBase,
+          authorId: authorId,
+          tvShowId: tvShowId,
+          seasons: seasonNums,
+          seasonsChecked: true,
+          bySeason: {},
+          seedVideo: video
         };
+      } else {
+        cached.seasons = seasonNums;
+        cached.seasonsChecked = true;
+      }
+      if (finalEps.length > 0) {
+        cached.bySeason[targetSeason] = finalEps.slice();
+      }
+      if (finalEps.length > 1 || seasonNums.length > 1) {
+        state.seriesCache[meta.seriesKey] = cached;
       }
 
-      cb(finalEps, activeIdx, seriesLabel);
+      cb({
+        episodes: finalEps,
+        epIndex: activeIdx,
+        seasons: seasonNums.slice(),
+        activeSeason: targetSeason,
+        baseTitle: meta.baseTitle,
+        title: seriesLabel,
+        seriesKey: meta.seriesKey
+      });
     }).catch(function () {
-      cb([video], 0, (info && info.baseTitle) || video.title || '');
+      cb({
+        episodes: [video],
+        epIndex: 0,
+        seasons: [],
+        activeSeason: targetSeason,
+        baseTitle: (info && info.baseTitle) || video.title || '',
+        title: (info && info.baseTitle) || video.title || '',
+        seriesKey: ''
+      });
+    });
+  }
+
+  function renderSeasonBar() {
+    var bar = document.getElementById('tr-season-bar');
+    if (!bar) return;
+    if (state.activeCategory !== 'series' || !state.availableSeasons || state.availableSeasons.length <= 1) {
+      bar.classList.remove('visible');
+      bar.innerHTML = '';
+      if (state.focusZone === 'seasonBar') state.focusZone = 'grid';
+      return;
+    }
+    bar.classList.add('visible');
+    bar.innerHTML = '';
+    for (var i = 0; i < state.availableSeasons.length; i++) {
+      var sNum = state.availableSeasons[i];
+      var isAct = (sNum === state.activeSeason);
+      var isFoc = (state.focusZone === 'seasonBar' && state.seasonBarIndex === i);
+      var pill = document.createElement('div');
+      pill.className = 'tr-season-pill' + (isAct ? ' active' : '') + (isFoc ? ' focused' : '');
+      pill.textContent = sNum + ' сезон';
+      bar.appendChild(pill);
+    }
+  }
+
+  function switchSeason(targetSeason, inDrawer) {
+    var sNum = parseInt(targetSeason, 10);
+    if (!sNum || sNum <= 0) return;
+    var seed = state.currentVideo || (state.episodes && state.episodes[0]) || (state.videos && state.videos[0]);
+    if (!seed) return;
+
+    if (inDrawer) {
+      state.drawerSeason = sNum;
+      var subEl = document.getElementById('tr-ep-sub');
+      if (subEl) subEl.textContent = 'Загрузка ' + sNum + ' сезона...';
+      renderEpDrawer();
+      discoverSeries(seed, null, sNum, function (res) {
+        if (state.focusZone !== 'epDrawer' || state.drawerSeason !== sNum) return;
+        if (res.episodes && res.episodes.length > 0) {
+          state.drawerEpisodes = res.episodes;
+          state.availableSeasons = res.seasons.length ? res.seasons : state.availableSeasons;
+          state.epDrawerIndex = 0;
+          if (state.currentVideo) {
+            for (var i = 0; i < res.episodes.length; i++) {
+              if (res.episodes[i].id === state.currentVideo.id) { state.epDrawerIndex = i; break; }
+            }
+          }
+          renderEpDrawer();
+        } else {
+          showToast(sNum + ' сезон не найден');
+        }
+      });
+      return;
+    }
+
+    showToast('Загрузка ' + sNum + ' сезона...');
+    setStatus('Загрузка ' + sNum + ' сезона...');
+    discoverSeries(seed, null, sNum, function (res) {
+      if (!res.episodes || !res.episodes.length) {
+        showToast(sNum + ' сезон не найден');
+        return;
+      }
+      state.activeCategory = 'series';
+      state.seriesTitle = res.title;
+      state.availableSeasons = res.seasons;
+      state.activeSeason = res.activeSeason;
+      state.videos = res.episodes;
+      state.episodes = res.episodes;
+      state.hasNext = false;
+      state.gridIndex = res.epIndex >= 0 ? res.epIndex : 0;
+      state.currentEpIndex = state.gridIndex;
+      state.focusZone = 'grid';
+
+      var titleEl = document.getElementById('tr-title');
+      if (titleEl) titleEl.textContent = 'Серии: ' + res.title;
+      setStatus('Сезон ' + sNum + ' • Серий: ' + res.episodes.length + ' • Без рекламы');
+      renderSeasonBar();
+      renderGrid();
+      renderInfoBar();
     });
   }
 
   function openSeriesInGrid(video) {
     if (!video) return;
-    showToast('Поиск серий...');
-    setStatus('Поиск серий...');
-    discoverEpisodes(video, null, function (eps, idx, label) {
-      if (!eps || eps.length <= 1) {
+    showToast('Поиск серий и сезонов...');
+    setStatus('Поиск серий и сезонов...');
+    discoverSeries(video, null, null, function (res) {
+      var eps = res.episodes || [];
+      if (eps.length <= 1 && (!res.seasons || res.seasons.length <= 1)) {
         setStatus('Видео: ' + state.videos.length + ' • Без рекламы');
         showToast('Серии для этого видео не найдены');
         return;
       }
       state.activeCategory = 'series';
-      state.seriesTitle = label;
+      state.seriesTitle = res.title;
+      state.availableSeasons = res.seasons || [];
+      state.activeSeason = res.activeSeason || 1;
+      state.seasonBarIndex = Math.max(0, state.availableSeasons.indexOf(state.activeSeason));
       state.videos = eps;
       state.hasNext = false;
       state.episodes = eps;
-      state.gridIndex = idx >= 0 ? idx : 0;
+      state.gridIndex = res.epIndex >= 0 ? res.epIndex : 0;
       state.currentEpIndex = state.gridIndex;
       state.focusZone = 'grid';
 
       var titleEl = document.getElementById('tr-title');
-      if (titleEl) titleEl.textContent = 'Серии: ' + label;
+      if (titleEl) titleEl.textContent = 'Серии: ' + res.title;
       var sp = document.getElementById('tr-search-panel');
       if (sp) sp.classList.remove('visible');
       updateInfoBarVisibility();
-      setStatus('Серий: ' + eps.length + ' • Без рекламы');
-      showToast('Найдено серий: ' + eps.length);
+      setStatus((state.availableSeasons.length > 1 ? ('Сезонов: ' + state.availableSeasons.length + ' • ') : '') + 'Серий: ' + eps.length + ' • Без рекламы');
+      showToast('Найдено серий: ' + eps.length + (state.availableSeasons.length > 1 ? (' (сезонов: ' + state.availableSeasons.length + ')') : ''));
       renderSidebar();
+      renderSeasonBar();
       renderGrid();
+      renderInfoBar();
     });
   }
 
@@ -1083,6 +1648,8 @@
       state.episodes = [video];
       state.currentEpIndex = 0;
       state.seriesTitle = '';
+      state.availableSeasons = [];
+      state.activeSeason = null;
     }
 
     fetch('https://rutube.ru/api/play/options/' + video.id + '/?no_404=true&referer=https://rutube.ru', { credentials: 'include' })
@@ -1101,11 +1668,17 @@
         openPlayer(video, m3u8);
 
         if (!state.currentIsLive && (state.episodes.length <= 1 || existingEpIdx === -1)) {
-          discoverEpisodes(video, data, function (eps, idx, label) {
+          discoverSeries(video, data, null, function (res) {
             if (!state.currentVideo || state.currentVideo.id !== video.id) return;
-            state.episodes = eps;
-            state.currentEpIndex = idx;
-            state.seriesTitle = label;
+            state.episodes = res.episodes;
+            state.currentEpIndex = res.epIndex;
+            state.seriesTitle = res.title;
+            state.availableSeasons = res.seasons || [];
+            state.activeSeason = res.activeSeason || 1;
+            if (state.focusZone === 'epDrawer' && (!state.drawerEpisodes || !state.drawerEpisodes.length)) {
+              state.drawerEpisodes = res.episodes.slice();
+              state.drawerSeason = state.activeSeason;
+            }
             renderOsdActions();
             if (state.focusZone === 'epDrawer') renderEpDrawer();
           });
@@ -1159,6 +1732,22 @@
         hls.attachMedia(videoEl);
         hls.on(window.Hls.Events.MANIFEST_PARSED, function (ev, data) {
           state.qualityList = (data && data.levels) ? data.levels : [];
+          if (state.prefQuality > 0 && state.qualityList.length > 0) {
+            var bestIdx = -1;
+            var bestDiff = 99999;
+            for (var qi = 0; qi < state.qualityList.length; qi++) {
+              var qh = state.qualityList[qi].height || 0;
+              var qDiff = Math.abs(qh - state.prefQuality);
+              if (qDiff < bestDiff) {
+                bestDiff = qDiff;
+                bestIdx = qi;
+              }
+            }
+            if (bestIdx !== -1) {
+              state.currentLevel = bestIdx;
+              hls.currentLevel = bestIdx;
+            }
+          }
           renderOsdActions();
           videoEl.playbackRate = SPEEDS[state.speedIndex];
           var p = videoEl.play();
@@ -1210,6 +1799,7 @@
     var drawer = document.getElementById('tr-ep-drawer');
     var list = document.getElementById('tr-ep-list');
     var sub = document.getElementById('tr-ep-sub');
+    var seasonsEl = document.getElementById('tr-ep-seasons');
     if (!drawer || !list) return;
 
     if (state.focusZone !== 'epDrawer') {
@@ -1217,14 +1807,36 @@
       return;
     }
     drawer.classList.add('visible');
+
+    var curSeason = state.drawerSeason || state.activeSeason || 1;
+    var epsToShow = (state.drawerEpisodes && state.drawerEpisodes.length) ? state.drawerEpisodes : state.episodes;
+
+    if (seasonsEl) {
+      if (state.availableSeasons && state.availableSeasons.length > 1) {
+        seasonsEl.classList.add('visible');
+        seasonsEl.innerHTML = '';
+        for (var si = 0; si < state.availableSeasons.length; si++) {
+          var sNum = state.availableSeasons[si];
+          var sp = document.createElement('div');
+          sp.className = 'tr-ep-sp' + (sNum === curSeason ? ' active' : '');
+          sp.textContent = sNum + ' сезон';
+          seasonsEl.appendChild(sp);
+        }
+      } else {
+        seasonsEl.classList.remove('visible');
+        seasonsEl.innerHTML = '';
+      }
+    }
+
     if (sub) {
-      sub.textContent = (state.seriesTitle || 'Серии') + '  •  Всего: ' + state.episodes.length;
+      var seasonTag = (state.availableSeasons && state.availableSeasons.length > 1) ? ('Сезон ' + curSeason + '  •  ') : '';
+      sub.textContent = seasonTag + 'Серий: ' + epsToShow.length;
     }
 
     list.innerHTML = '';
     var focusedItem = null;
-    for (var i = 0; i < state.episodes.length; i++) {
-      var ep = state.episodes[i];
+    for (var i = 0; i < epsToShow.length; i++) {
+      var ep = epsToShow[i];
       var isCurrent = (state.currentVideo && ep.id === state.currentVideo.id);
       var isFocused = (state.epDrawerIndex === i);
       var el = document.createElement('div');
@@ -1255,10 +1867,12 @@
   }
 
   function openEpDrawer() {
-    if (!state.episodes || state.episodes.length <= 1) {
+    if ((!state.episodes || state.episodes.length <= 1) && (!state.availableSeasons || state.availableSeasons.length <= 1)) {
       showToast('Список серий недоступен');
       return;
     }
+    state.drawerSeason = state.activeSeason || 1;
+    state.drawerEpisodes = state.episodes.slice();
     state.focusZone = 'epDrawer';
     state.epDrawerIndex = state.currentEpIndex >= 0 ? state.currentEpIndex : 0;
     renderEpDrawer();
@@ -1304,21 +1918,28 @@
       : (state.qualityList[state.currentLevel] ? state.qualityList[state.currentLevel].height + 'p' : 'Авто');
     var playLabel = (v && v.paused) ? '▶ Плей' : '⏸ Пауза';
     var spdLabel = SPEEDS[state.speedIndex] + 'x';
-    var hasSeries = state.episodes && state.episodes.length > 1;
+    var hasSeries = (state.episodes && state.episodes.length > 1) || (state.availableSeasons && state.availableSeasons.length > 1);
+    var isFav = isSeriesFavorite(state.currentVideo);
+    var sleepLabel = state.sleepMinutes > 0 ? ('🌙 ' + state.sleepMinutes + 'м') : '🌙 Сон';
 
     var actions = [{ id: 'playPause', label: playLabel }];
-    if (hasSeries && state.currentEpIndex > 0) {
-      actions.push({ id: 'prevEp', label: '⏮ Пред. серия' });
+    if (hasSeries && (state.currentEpIndex > 0 || (state.availableSeasons && state.availableSeasons.indexOf(state.activeSeason) > 0))) {
+      actions.push({ id: 'prevEp', label: '⏮ Пред.' });
     }
-    if (hasSeries && state.currentEpIndex + 1 < state.episodes.length) {
-      actions.push({ id: 'nextEp', label: '⏭ След. серия' });
+    if (hasSeries && (state.currentEpIndex + 1 < state.episodes.length || (state.availableSeasons && state.availableSeasons.indexOf(state.activeSeason) !== -1 && state.availableSeasons.indexOf(state.activeSeason) + 1 < state.availableSeasons.length))) {
+      actions.push({ id: 'nextEp', label: '⏭ След.' });
+    }
+    if (!state.currentIsLive) {
+      actions.push({ id: 'skipIntro', label: '⏩ +85с' });
     }
     if (hasSeries) {
       actions.push({ id: 'epList', label: '📋 Серии (' + (state.currentEpIndex + 1) + '/' + state.episodes.length + ')' });
     }
+    actions.push({ id: 'fav', label: isFav ? '★ В избр.' : '☆ Избр.' });
     actions.push({ id: 'restart', label: '⏮ С начала' });
     actions.push({ id: 'quality', label: '📺 ' + qLabel });
-    actions.push({ id: 'speed', label: '⏩ ' + spdLabel });
+    actions.push({ id: 'speed', label: '⚡ ' + spdLabel });
+    actions.push({ id: 'sleep', label: sleepLabel });
     actions.push({ id: 'channel', label: '👤 Канал' });
     if (!hasSeries) {
       actions.push({ id: 'nextGrid', label: '⏭ Следующее' });
@@ -1367,15 +1988,44 @@
   }
 
   function playPrevVideo() {
-    if (state.episodes && state.episodes.length > 1) {
+    if (state.episodes && state.episodes.length > 0) {
       if (state.currentEpIndex > 0) {
         var prevEp = state.episodes[state.currentEpIndex - 1];
         showToast('Предыдущая: ' + formatEpisodeLabel(prevEp, state.currentEpIndex - 1));
         playEpisodeAt(state.currentEpIndex - 1);
-      } else {
-        showToast('Это первая серия');
+        return;
       }
-      return;
+      if (state.availableSeasons && state.availableSeasons.length > 1 && state.activeSeason) {
+        var sIdx = state.availableSeasons.indexOf(state.activeSeason);
+        if (sIdx > 0) {
+          var prevSeason = state.availableSeasons[sIdx - 1];
+          var seed = state.currentVideo || state.episodes[0];
+          showToast('Переход к ' + prevSeason + ' сезону...');
+          discoverSeries(seed, null, prevSeason, function (res) {
+            if (res.episodes && res.episodes.length > 0) {
+              state.episodes = res.episodes;
+              state.activeSeason = res.activeSeason;
+              state.seriesTitle = res.title;
+              state.availableSeasons = res.seasons || state.availableSeasons;
+              if (state.activeCategory === 'series') {
+                state.videos = res.episodes;
+                var titleEl = document.getElementById('tr-title');
+                if (titleEl) titleEl.textContent = 'Серии: ' + res.title;
+                renderSeasonBar();
+                renderGrid();
+              }
+              playEpisodeAt(res.episodes.length - 1);
+            } else {
+              showToast('Предыдущий сезон недоступен');
+            }
+          });
+          return;
+        }
+      }
+      if (state.episodes.length > 1) {
+        showToast('Это первая серия');
+        return;
+      }
     }
     if (state.gridIndex > 0 && state.videos.length) {
       state.gridIndex--;
@@ -1384,16 +2034,46 @@
   }
 
   function playNextVideo() {
-    if (state.episodes && state.episodes.length > 1) {
+    if (state.episodes && state.episodes.length > 0) {
       if (state.currentEpIndex + 1 < state.episodes.length) {
         var nextEp = state.episodes[state.currentEpIndex + 1];
         showToast('Следующая: ' + formatEpisodeLabel(nextEp, state.currentEpIndex + 1));
         playEpisodeAt(state.currentEpIndex + 1);
-      } else {
+        return;
+      }
+      if (state.availableSeasons && state.availableSeasons.length > 1 && state.activeSeason) {
+        var sIdx = state.availableSeasons.indexOf(state.activeSeason);
+        if (sIdx !== -1 && sIdx + 1 < state.availableSeasons.length) {
+          var nextSeason = state.availableSeasons[sIdx + 1];
+          var seed = state.currentVideo || state.episodes[0];
+          showToast('Переход к ' + nextSeason + ' сезону...');
+          discoverSeries(seed, null, nextSeason, function (res) {
+            if (res.episodes && res.episodes.length > 0) {
+              state.episodes = res.episodes;
+              state.activeSeason = res.activeSeason;
+              state.seriesTitle = res.title;
+              state.availableSeasons = res.seasons || state.availableSeasons;
+              if (state.activeCategory === 'series') {
+                state.videos = res.episodes;
+                var titleEl = document.getElementById('tr-title');
+                if (titleEl) titleEl.textContent = 'Серии: ' + res.title;
+                renderSeasonBar();
+                renderGrid();
+              }
+              playEpisodeAt(0);
+            } else {
+              showToast('Это последняя серия');
+              closePlayer(false);
+            }
+          });
+          return;
+        }
+      }
+      if (state.episodes.length > 1) {
         showToast('Это последняя доступная серия');
         closePlayer(false);
+        return;
       }
-      return;
     }
     if (!state.videos.length) {
       closePlayer(false);
@@ -1412,9 +2092,17 @@
     if (state.currentVideo && !state.currentIsLive) {
       setSavedPosition(state.currentVideo.id, 99999999, 100);
     }
-    if (!state.currentIsLive && state.episodes && state.episodes.length > 1 && state.currentEpIndex + 1 < state.episodes.length) {
-      playNextVideo();
-    } else if (!state.currentIsLive && state.gridIndex + 1 < state.videos.length) {
+    if (!state.currentIsLive && state.episodes && state.episodes.length > 0) {
+      var hasNextEp = state.currentEpIndex + 1 < state.episodes.length;
+      var sIdx = (state.availableSeasons && state.availableSeasons.length > 1 && state.activeSeason)
+        ? state.availableSeasons.indexOf(state.activeSeason) : -1;
+      var hasNextSeason = sIdx !== -1 && sIdx + 1 < state.availableSeasons.length;
+      if (hasNextEp || hasNextSeason) {
+        playNextVideo();
+        return;
+      }
+    }
+    if (!state.currentIsLive && state.gridIndex + 1 < state.videos.length && !(state.episodes && state.episodes.length > 1)) {
       showToast('Следующее видео...');
       playNextVideo();
     } else {
@@ -1432,10 +2120,33 @@
     if (next >= state.qualityList.length) next = -1;
     state.currentLevel = next;
     state.hls.currentLevel = next;
+    savePrefQuality(next === -1 ? 0 : (state.qualityList[next].height || 0));
     var label = next === -1 ? 'Авто' : state.qualityList[next].height + 'p';
     showToast('Качество: ' + label);
     renderOsdActions();
     onVideoTimeUpdate();
+    showOsd();
+  }
+
+  function cycleSleepTimer() {
+    clearTimeout(state.sleepTimer);
+    var opts = [0, 30, 60, 90];
+    var idx = opts.indexOf(state.sleepMinutes);
+    var nextMin = opts[(idx + 1) % opts.length];
+    state.sleepMinutes = nextMin;
+    if (nextMin > 0) {
+      state.sleepTimer = setTimeout(function () {
+        state.sleepMinutes = 0;
+        showToast('Таймер сна сработал');
+        if (state.focusZone === 'player' || state.focusZone === 'epDrawer') {
+          closePlayer(false);
+        }
+      }, nextMin * 60 * 1000);
+      showToast('Таймер сна: ' + nextMin + ' мин');
+    } else {
+      showToast('Таймер сна выключен');
+    }
+    renderOsdActions();
     showOsd();
   }
 
@@ -1463,8 +2174,21 @@
       playPrevVideo();
     } else if (act.id === 'nextEp' || act.id === 'nextGrid') {
       playNextVideo();
+    } else if (act.id === 'skipIntro') {
+      if (v && !state.currentIsLive) {
+        v.currentTime = Math.min((v.duration || 999999) - 2, v.currentTime + 85);
+        showToast('Пропуск заставки +85 сек');
+        onVideoTimeUpdate();
+        showOsd();
+      }
     } else if (act.id === 'epList') {
       openEpDrawer();
+    } else if (act.id === 'fav') {
+      var added = toggleFavorite(state.currentVideo);
+      showToast(added ? 'Добавлено в избранное ⭐' : 'Удалено из избранного');
+      renderOsdActions();
+      renderGrid();
+      showOsd();
     } else if (act.id === 'restart') {
       v.currentTime = 0;
       showToast('С начала');
@@ -1473,6 +2197,8 @@
       cycleQuality(1);
     } else if (act.id === 'speed') {
       cycleSpeed();
+    } else if (act.id === 'sleep') {
+      cycleSleepTimer();
     } else if (act.id === 'channel') {
       openAuthorChannel(state.currentVideo);
     }
@@ -1580,7 +2306,7 @@
   }
 
   function getKbRowLength(rowIndex) {
-    if (rowIndex === 0) return QUICK_CHIPS.length;
+    if (rowIndex === 0) return getChipsList().length;
     var layout = state.kbLang === 'RU' ? KB_RU : KB_EN;
     return layout[rowIndex - 1].length;
   }
@@ -1588,6 +2314,7 @@
   function handleKeyboardKey(code) {
     var layout = state.kbLang === 'RU' ? KB_RU : KB_EN;
     var totalRows = layout.length + 1;
+    var queryChanged = false;
     if (code === 10009 || code === 27 || code === 8) {
       state.focusZone = 'sidebar';
       renderSidebar();
@@ -1614,28 +2341,37 @@
       if (state.kbCol < getKbRowLength(state.kbRow) - 1) state.kbCol++;
     } else if (code === 13) {
       if (state.kbRow === 0) {
-        state.searchQuery = QUICK_CHIPS[state.kbCol];
-        state.kbCollapsed = true;
-        loadCategory('search', 1, true);
-        state.focusZone = 'grid';
+        var chips = getChipsList();
+        state.searchQuery = chips[state.kbCol] || '';
+        if (state.searchQuery.trim()) {
+          saveRecentSearch(state.searchQuery);
+          state.kbCollapsed = true;
+          loadCategory('search', 1, true);
+          state.focusZone = 'grid';
+        }
       } else {
         var key = layout[state.kbRow - 1][state.kbCol];
         if (key === '⌫') {
           state.searchQuery = state.searchQuery.slice(0, -1);
+          queryChanged = true;
         } else if (key === 'ПРОБЕЛ') {
           state.searchQuery += ' ';
+          queryChanged = true;
         } else if (key === 'сезон' || key === 'серия') {
           if (state.searchQuery && !/\s$/.test(state.searchQuery)) {
             state.searchQuery += ' ';
           }
           state.searchQuery += key + ' ';
+          queryChanged = true;
         } else if (key === 'ОЧИСТИТЬ') {
           state.searchQuery = '';
+          queryChanged = true;
         } else if (key === 'EN' || key === 'RU') {
           state.kbLang = key;
           state.kbCol = 0;
         } else if (key === 'ИСКАТЬ') {
           if (state.searchQuery.trim()) {
+            saveRecentSearch(state.searchQuery);
             state.kbCollapsed = true;
             loadCategory('search', 1, true);
             state.focusZone = 'grid';
@@ -1644,9 +2380,11 @@
           }
         } else {
           state.searchQuery += key;
+          queryChanged = true;
         }
       }
     }
+    if (queryChanged) scheduleAutocomplete();
     renderSidebar();
     renderKeyboard();
     renderGrid();
@@ -1700,6 +2438,163 @@
     }
   }
 
+  function renderCardMenu() {
+    var modal = document.getElementById('tr-card-menu');
+    var titleEl = document.getElementById('tr-cm-title');
+    var btnsWrap = document.getElementById('tr-cm-btns');
+    if (!modal || !btnsWrap) return;
+
+    if (state.focusZone !== 'cardMenu') {
+      modal.classList.remove('visible');
+      return;
+    }
+    modal.classList.add('visible');
+    if (titleEl) {
+      titleEl.textContent = (state.cardMenuVideo && state.cardMenuVideo.title) ? state.cardMenuVideo.title : 'Действия';
+    }
+    btnsWrap.innerHTML = '';
+    for (var i = 0; i < state.cardMenuOptions.length; i++) {
+      var opt = state.cardMenuOptions[i];
+      var btn = document.createElement('div');
+      btn.className = 'tr-cm-btn' + (state.cardMenuIndex === i ? ' focused' : '');
+      btn.textContent = opt.label;
+      btnsWrap.appendChild(btn);
+    }
+  }
+
+  function openCardMenu(video) {
+    if (!video) return;
+    var opts = [];
+    if (video._isChannelCard) {
+      opts.push({ id: 'channel', label: '👤 Открыть видео канала' });
+      opts.push({
+        id: 'sub',
+        label: isSubscribed(video.author && video.author.id) ? '✔ Отписаться от канала' : '📌 Подписаться на канал'
+      });
+      opts.push({ id: 'cancel', label: 'Отмена' });
+    } else {
+      opts.push({ id: 'play', label: '▶ Смотреть' });
+      opts.push({ id: 'series', label: '📺 Все серии и сезоны' });
+      opts.push({
+        id: 'fav',
+        label: isSeriesFavorite(video) ? '★ Убрать из избранного' : '⭐ В избранное'
+      });
+      if (video.author && video.author.id) {
+        opts.push({ id: 'channel', label: '👤 Канал автора' });
+        opts.push({
+          id: 'sub',
+          label: isSubscribed(video.author.id) ? '✔ Отписаться от автора' : '📌 Подписаться на автора'
+        });
+      }
+      if (state.activeCategory === 'history') {
+        opts.push({ id: 'delHistory', label: '🗑 Удалить из истории' });
+      }
+      opts.push({ id: 'cancel', label: 'Отмена' });
+    }
+    state.cardMenuVideo = video;
+    state.cardMenuOptions = opts;
+    state.cardMenuIndex = 0;
+    state.prevFocusZone = 'grid';
+    state.focusZone = 'cardMenu';
+    renderCardMenu();
+  }
+
+  function closeCardMenu() {
+    state.focusZone = state.prevFocusZone || 'grid';
+    renderCardMenu();
+    renderGrid();
+  }
+
+  function handleCardMenuKey(code) {
+    if (code === 10009 || code === 27 || code === 8) {
+      closeCardMenu();
+      return;
+    }
+    var opts = state.cardMenuOptions || [];
+    if (!opts.length) {
+      closeCardMenu();
+      return;
+    }
+    if (code === 38) {
+      state.cardMenuIndex = (state.cardMenuIndex + opts.length - 1) % opts.length;
+      renderCardMenu();
+    } else if (code === 40) {
+      state.cardMenuIndex = (state.cardMenuIndex + 1) % opts.length;
+      renderCardMenu();
+    } else if (code === 13) {
+      var picked = opts[state.cardMenuIndex];
+      var vid = state.cardMenuVideo;
+      state.focusZone = 'grid';
+      renderCardMenu();
+      if (!picked || picked.id === 'cancel' || !vid) {
+        renderGrid();
+        return;
+      }
+      if (picked.id === 'play') {
+        playVideo(vid);
+      } else if (picked.id === 'series') {
+        openSeriesInGrid(vid);
+      } else if (picked.id === 'channel') {
+        openAuthorChannel(vid);
+      } else if (picked.id === 'fav') {
+        var added = toggleFavorite(vid);
+        showToast(added ? 'Добавлено в избранное ⭐' : 'Удалено из избранного');
+        if (state.activeCategory === 'favorites') {
+          state.videos = state.favorites.slice();
+          if (state.gridIndex >= state.videos.length) state.gridIndex = Math.max(0, state.videos.length - 1);
+          setStatus('Избранное: ' + state.videos.length);
+        }
+        renderGrid();
+      } else if (picked.id === 'sub') {
+        var subAdded = toggleSub(vid.author);
+        showToast(subAdded ? 'Подписка оформлена 📌' : 'Подписка отменена');
+        if (state.activeCategory === 'subs') {
+          loadCategory('subs', 1, true);
+        } else {
+          renderGrid();
+        }
+      } else if (picked.id === 'delHistory') {
+        removeFromHistory(vid.id);
+        state.videos = state.history.slice();
+        if (state.gridIndex >= state.videos.length) state.gridIndex = Math.max(0, state.videos.length - 1);
+        setStatus('Просмотрено: ' + state.videos.length);
+        showToast('Удалено из истории');
+        renderGrid();
+      }
+    }
+  }
+
+  function handleSeasonBarKey(code) {
+    if (code === 10009 || code === 27 || code === 8) {
+      state.focusZone = 'sidebar';
+      renderSidebar();
+      renderSeasonBar();
+      return;
+    }
+    if (code === 40) {
+      state.focusZone = 'grid';
+      renderSeasonBar();
+      renderGrid();
+    } else if (code === 37) {
+      if (state.seasonBarIndex > 0) {
+        state.seasonBarIndex--;
+        renderSeasonBar();
+      } else {
+        state.focusZone = 'sidebar';
+        renderSidebar();
+        renderSeasonBar();
+      }
+    } else if (code === 39) {
+      if (state.seasonBarIndex + 1 < state.availableSeasons.length) {
+        state.seasonBarIndex++;
+        renderSeasonBar();
+      }
+    } else if (code === 13) {
+      var pickedSeason = state.availableSeasons[state.seasonBarIndex];
+      if (pickedSeason) switchSeason(pickedSeason, false);
+    }
+  }
+
   function handleSidebarKey(code) {
     if (code === 10009 || code === 27 || code === 8) {
       openExitModal();
@@ -1712,6 +2607,9 @@
     } else if (code === 39) {
       if (state.activeCategory === 'search') {
         state.focusZone = state.kbCollapsed && state.videos.length > 0 ? 'grid' : 'keyboard';
+      } else if (state.activeCategory === 'series' && state.availableSeasons.length > 1) {
+        state.seasonBarIndex = Math.max(0, state.availableSeasons.indexOf(state.activeSeason));
+        state.focusZone = 'seasonBar';
       } else if (state.videos.length > 0) {
         state.focusZone = 'grid';
       }
@@ -1731,6 +2629,7 @@
       else state.focusZone = 'grid';
     }
     renderSidebar();
+    renderSeasonBar();
     renderKeyboard();
     renderGrid();
   }
@@ -1754,6 +2653,9 @@
     } else if (code === 38) {
       if (state.gridIndex - cols >= 0) {
         state.gridIndex -= cols;
+      } else if (state.activeCategory === 'series' && state.availableSeasons.length > 1) {
+        state.seasonBarIndex = Math.max(0, state.availableSeasons.indexOf(state.activeSeason));
+        state.focusZone = 'seasonBar';
       } else if (state.activeCategory === 'search') {
         state.kbCollapsed = false;
         state.focusZone = 'keyboard';
@@ -1770,22 +2672,46 @@
         loadCategory(state.activeCategory, state.page + 1, false);
       }
     } else if (code === 13) {
-      if (state.videos[state.gridIndex]) {
-        playVideo(state.videos[state.gridIndex]);
+      var item = state.videos[state.gridIndex];
+      if (item) {
+        if (item._isChannelCard) openAuthorChannel(item);
+        else playVideo(item);
       }
       return;
     }
     renderSidebar();
+    renderSeasonBar();
     renderKeyboard();
     renderGrid();
   }
 
   function handleEpDrawerKey(code) {
-    if (code === 10009 || code === 27 || code === 8 || code === 37) {
+    if (code === 10009 || code === 27 || code === 8) {
       closeEpDrawer();
       return;
     }
-    if (!state.episodes || !state.episodes.length) {
+    var epsToShow = (state.drawerEpisodes && state.drawerEpisodes.length) ? state.drawerEpisodes : state.episodes;
+    if (code === 37) { // Left: previous season or close if on first / single season
+      if (state.availableSeasons && state.availableSeasons.length > 1) {
+        var sIdx = state.availableSeasons.indexOf(state.drawerSeason || state.activeSeason || 1);
+        if (sIdx > 0) {
+          switchSeason(state.availableSeasons[sIdx - 1], true);
+          return;
+        }
+      }
+      closeEpDrawer();
+      return;
+    }
+    if (code === 39) { // Right: next season
+      if (state.availableSeasons && state.availableSeasons.length > 1) {
+        var sIdxR = state.availableSeasons.indexOf(state.drawerSeason || state.activeSeason || 1);
+        if (sIdxR !== -1 && sIdxR + 1 < state.availableSeasons.length) {
+          switchSeason(state.availableSeasons[sIdxR + 1], true);
+        }
+      }
+      return;
+    }
+    if (!epsToShow || !epsToShow.length) {
       closeEpDrawer();
       return;
     }
@@ -1793,10 +2719,18 @@
       if (state.epDrawerIndex > 0) state.epDrawerIndex--;
       renderEpDrawer();
     } else if (code === 40) {
-      if (state.epDrawerIndex + 1 < state.episodes.length) state.epDrawerIndex++;
+      if (state.epDrawerIndex + 1 < epsToShow.length) state.epDrawerIndex++;
       renderEpDrawer();
     } else if (code === 13) {
       var targetIdx = state.epDrawerIndex;
+      if (state.drawerEpisodes && state.drawerEpisodes.length) {
+        state.episodes = state.drawerEpisodes.slice();
+        state.activeSeason = state.drawerSeason || state.activeSeason;
+        if (state.availableSeasons && state.availableSeasons.length > 1) {
+          var meta = getSeriesKeyAndBase(state.episodes[0], null);
+          state.seriesTitle = meta.baseTitle + ' (' + state.activeSeason + ' сезон)';
+        }
+      }
       state.focusZone = 'player';
       renderEpDrawer();
       playEpisodeAt(targetIdx);
@@ -1804,7 +2738,7 @@
   }
 
   function handleColorHotkeys(code) {
-    if (state.focusZone === 'player' || state.focusZone === 'exitModal' || state.focusZone === 'epDrawer') return false;
+    if (state.focusZone === 'player' || state.focusZone === 'exitModal' || state.focusZone === 'epDrawer' || state.focusZone === 'cardMenu') return false;
     if (code === 403) { // Red -> Все серии
       if (state.videos && state.videos[state.gridIndex]) {
         openSeriesInGrid(state.videos[state.gridIndex]);
@@ -1850,11 +2784,12 @@
       state.lastBackTs = now;
     }
 
-    if (state.activeCategory === 'search' && state.focusZone !== 'player' && state.focusZone !== 'exitModal' && state.focusZone !== 'epDrawer') {
+    if (state.activeCategory === 'search' && state.focusZone !== 'player' && state.focusZone !== 'exitModal' && state.focusZone !== 'epDrawer' && state.focusZone !== 'cardMenu') {
       var digit = getDigitFromKeyCode(code);
       if (digit !== null) {
         state.searchQuery += digit;
         state.kbCollapsed = false;
+        scheduleAutocomplete();
         renderKeyboard();
         return;
       }
@@ -1863,9 +2798,11 @@
     if (handleColorHotkeys(code)) return;
 
     if (state.focusZone === 'exitModal') handleExitModalKey(code);
+    else if (state.focusZone === 'cardMenu') handleCardMenuKey(code);
     else if (state.focusZone === 'epDrawer') handleEpDrawerKey(code);
     else if (state.focusZone === 'player') handlePlayerKey(code);
     else if (state.focusZone === 'keyboard') handleKeyboardKey(code);
+    else if (state.focusZone === 'seasonBar') handleSeasonBarKey(code);
     else if (state.focusZone === 'sidebar') handleSidebarKey(code);
     else if (state.focusZone === 'grid') handleGridKey(code);
   }
@@ -1873,12 +2810,42 @@
   document.addEventListener('keydown', function (e) {
     var code = e.keyCode;
     var isDigitInSearch = (state.activeCategory === 'search' && getDigitFromKeyCode(code) !== null &&
-      state.focusZone !== 'player' && state.focusZone !== 'exitModal' && state.focusZone !== 'epDrawer');
+      state.focusZone !== 'player' && state.focusZone !== 'exitModal' && state.focusZone !== 'epDrawer' && state.focusZone !== 'cardMenu');
     if (code === 37 || code === 38 || code === 39 || code === 40 || code === 13 || code === 10009 || code === 27 || code === 8 ||
         code === 403 || code === 404 || code === 405 || code === 406 || isDigitInSearch) {
       e.preventDefault();
     }
+
+    if (code === 13 && state.focusZone === 'grid') {
+      if (e.repeat) return;
+      state.okHoldArmed = true;
+      state.okHoldTriggered = false;
+      clearTimeout(state.okHoldTimer);
+      state.okHoldTimer = setTimeout(function () {
+        state.okHoldTriggered = true;
+        if (state.focusZone === 'grid' && state.videos[state.gridIndex]) {
+          openCardMenu(state.videos[state.gridIndex]);
+        }
+      }, 550);
+      return;
+    }
+
+    clearTimeout(state.okHoldTimer);
+    state.okHoldArmed = false;
+    state.okHoldTriggered = false;
     dispatchKey(code);
+  }, true);
+
+  document.addEventListener('keyup', function (e) {
+    if (e.keyCode === 13) {
+      clearTimeout(state.okHoldTimer);
+      var shouldPlay = state.okHoldArmed && !state.okHoldTriggered && state.focusZone === 'grid';
+      state.okHoldArmed = false;
+      state.okHoldTriggered = false;
+      if (shouldPlay) {
+        dispatchKey(13);
+      }
+    }
   }, true);
 
   window.addEventListener('tizenhwkey', function (e) {
