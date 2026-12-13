@@ -69,6 +69,10 @@
     availableSeasons: [],
     activeSeason: null,
     seasonBarIndex: 0,
+    episodeRanges: [],
+    activeRangeStart: 1,
+    rangeBarIndex: 0,
+    loadingMoreSeries: false,
     gridIndex: 0,
     videos: [],
     page: 1,
@@ -93,6 +97,7 @@
     currentEpIndex: -1,
     epDrawerIndex: 0,
     seriesCache: {},
+    authorPlaylistsCache: {},
     qualityList: [],
     currentLevel: -1,
     prefQuality: 0,
@@ -478,6 +483,11 @@
       '.tr-season-pill { padding: 0.45rem 1.05rem; margin-right: 0.55rem; margin-bottom: 0.3rem; background: #151e30; border: 0.18rem solid #26334d; border-radius: 0.55rem; font-size: 1.15rem; font-weight: 700; color: #cbd5e1; white-space: nowrap; }',
       '.tr-season-pill.active { border-color: #22c55e; background: #142a25; color: #4ade80; }',
       '.tr-season-pill.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; font-weight: 800; }',
+      '#tr-range-bar { display: none; flex-direction: row; flex-wrap: wrap; align-items: center; margin-bottom: 0.7rem; flex-shrink: 0; }',
+      '#tr-range-bar.visible { display: flex; }',
+      '.tr-range-pill { padding: 0.36rem 0.85rem; margin-right: 0.45rem; margin-bottom: 0.28rem; background: #151e30; border: 0.16rem solid #26334d; border-radius: 0.5rem; font-size: 1.05rem; font-weight: 700; color: #94a3b8; white-space: nowrap; }',
+      '.tr-range-pill.active { border-color: #38bdf8; background: #17253d; color: #38bdf8; }',
+      '.tr-range-pill.focused { border-color: #ffffff; background: #0284c7; color: #ffffff; font-weight: 800; }',
       '#tr-grid { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 24.6rem; grid-gap: 1.35rem; overflow-y: auto; padding: 0.35rem 0.45rem 2rem; }',
       '.tr-card { background: #131b2b; border-radius: 0.85rem; overflow: hidden; border: 0.25rem solid #1e293b; display: block; height: 24.6rem; }',
       '.tr-card.focused { border-color: #38bdf8; background: #1e293b; box-shadow: 0 0 0 0.2rem rgba(56, 189, 248, 0.35); }',
@@ -622,6 +632,7 @@
       '    <div id="tr-kb-wrap"></div>',
       '  </div>',
       '  <div id="tr-season-bar"></div>',
+      '  <div id="tr-range-bar"></div>',
       '  <div id="tr-grid"></div>',
       '  <div id="tr-footer">',
       '    <span>OK: Смотреть (удерж. OK: Меню)</span>',
@@ -1050,7 +1061,10 @@
     if (catId !== 'series') {
       state.availableSeasons = [];
       state.activeSeason = null;
+      state.episodeRanges = [];
+      state.activeRangeStart = 1;
       renderSeasonBar();
+      renderRangeBar();
     }
     updateInfoBarVisibility();
 
@@ -1162,12 +1176,18 @@
       .trim();
   }
 
+  var NOISE_TITLE_RE = /(?:^|[^а-яёa-z0-9])(?:реакция\s+на|реакции|обзор|пересказ|трейлер|тизер|опенинг|эндинг|ost|amv|opening|ending|compilation|reaction)(?=$|[^а-яёa-z0-9])/i;
+
+  function isNoiseSeriesTitle(title) {
+    return NOISE_TITLE_RE.test(String(title || ''));
+  }
+
   function parseSeriesInfo(title) {
     if (!title) return null;
     var s = String(title).trim();
 
     // Pattern 3: "1 серия | Провожающая в последний путь Фрирен | ..."
-    var prefixRe = /^\s*(?:сезон\s*(\d+)\s*[,.\-|/]?\s*)?(\d+)\s*(?:серия|выпуск|эпизод|ep\.?)\s*[|:\-–—]+(.+)$/i;
+    var prefixRe = /^\s*(?:сезон[\s\-–—]*(\d+)[\s,.\-|/]*)?(\d+)[\s\-–—]*(?:я|ая|ый|й)?[\s\-–—]*(?:серия|выпуск|эпизод|ep\.?)\s*[|:\-–—]+(.+)$/i;
     var pm = s.match(prefixRe);
     if (pm) {
       var pSeason = pm[1] ? parseInt(pm[1], 10) : 1;
@@ -1177,6 +1197,7 @@
       var pNorm = normalizeSeriesBase(pBase);
       if (pEp > 0 && pNorm.length >= 2) {
         return {
+          isSeries: true,
           baseTitle: pBase,
           normBase: pNorm,
           season: pSeason,
@@ -1187,10 +1208,14 @@
     }
 
     // Pattern 1 & 2: "<Title> 1 сезон 5 серия ..." / "<Title> - сезон 1 серия 5 ..."
-    var seasonRe = /(?:^|[^а-яёa-z0-9])(?:(\d+)\s*(?:сезон|season)|(?:сезон|season)\s*(\d+))(?=$|[^а-яёa-z0-9])/i;
-    var epRe = /(?:^|[^а-яёa-z0-9])(?:(\d+)\s*(?:серия|выпуск|эпизод)|(?:серия|выпуск|эпизод|ep\.?)\s*(\d+))(?=$|[^а-яёa-z0-9])/i;
+    var seasonRe = /(?:^|[^а-яёa-z0-9])(?:(\d+)[\s\-–—]*(?:й|ой|ый)?[\s\-–—]*(?:сезон[а]?|season)|(?:сезон[а]?|season)[\s\-–—]*(\d+))(?=$|[^а-яёa-z0-9])/i;
+    var epRe = /(?:^|[^а-яёa-z0-9])(?:(\d+)[\s\-–—]*(?:я|ая|ый|й)?[\s\-–—]*(?:серия|выпуск|эпизод)|(?:серия|выпуск|эпизод|ep\.?)[\s\-–—]*(\d+))(?=$|[^а-яёa-z0-9])/i;
     var sm = s.match(seasonRe);
-    var em = s.match(epRe);
+    // Mask out matched season span so "сезон 1 серия 4" never misreads "1 серия"
+    var sForEp = sm
+      ? (s.slice(0, sm.index) + new Array(sm[0].length + 1).join(' ') + s.slice(sm.index + sm[0].length))
+      : s;
+    var em = sForEp.match(epRe);
     if (!em) return null;
 
     var epNum = parseInt(em[1] || em[2], 10);
@@ -1252,7 +1277,138 @@
     };
   }
 
-  function discoverSeries(video, playData, requestedSeason, cb) {
+  function isRangeCovered(sData, start, end) {
+    if (!sData || !sData.fetchedRanges) return false;
+    for (var i = 0; i < sData.fetchedRanges.length; i++) {
+      var r = sData.fetchedRanges[i];
+      if (r.start <= start && r.end >= end) return true;
+    }
+    return false;
+  }
+
+  function addFetchedRange(sData, start, end) {
+    if (!sData.fetchedRanges) sData.fetchedRanges = [];
+    sData.fetchedRanges.push({ start: start, end: end });
+  }
+
+  function buildRangesList(maxEp) {
+    if (!maxEp || maxEp <= 35) return [];
+    var step = maxEp > 240 ? 100 : 30;
+    var ranges = [];
+    for (var st = 1; st <= maxEp && ranges.length < 20; st += step) {
+      var en = Math.min(st + step - 1, maxEp);
+      ranges.push({ start: st, end: en, label: st + '–' + en });
+    }
+    return ranges;
+  }
+
+  function parseAuthorPlaylistTitle(plTitle) {
+    var s = String(plTitle || '').split('/')[0];
+    var seasonRe = /(?:^|[^а-яёa-z0-9])(?:(\d+)[\s\-–—]*(?:й|ой|ый)?[\s\-–—]*(?:сезон[а]?|season)|(?:сезон[а]?|season)[\s\-–—]*(\d+))(?=$|[^а-яёa-z0-9])/i;
+    var sm = s.match(seasonRe);
+    var plSeason = sm ? parseInt(sm[1] || sm[2], 10) : null;
+    var isAll = /все\s*серии/i.test(s);
+    var clean = s
+      .replace(/(?:^|[^а-яёa-z0-9])(?:(\d+)[\s\-–—]*(?:й|ой|ый)?[\s\-–—]*(?:сезон[а]?|season)|(?:сезон[а]?|season)[\s\-–—]*(\d+))(?=$|[^а-яёa-z0-9])/ig, ' ')
+      .replace(/все\s*серии/ig, ' ')
+      .replace(/\([^)]*\)/g, ' ');
+    return {
+      normBase: normalizeSeriesBase(cleanSeriesBase(clean)),
+      season: plSeason,
+      isAll: isAll
+    };
+  }
+
+  function fetchAuthorPlaylistsCached(authorId) {
+    if (!authorId) return Promise.resolve([]);
+    if (state.authorPlaylistsCache[authorId]) {
+      return Promise.resolve(state.authorPlaylistsCache[authorId]);
+    }
+    var reqs = [1, 2, 3, 4].map(function (pg) {
+      return safeFetchJson('https://rutube.ru/api/playlist/user/' + authorId + '/?page=' + pg + '&limit=20');
+    });
+    return Promise.all(reqs).then(function (arr) {
+      var list = [];
+      for (var i = 0; i < arr.length; i++) {
+        if (arr[i] && arr[i].results && arr[i].results.length) {
+          for (var j = 0; j < arr[i].results.length; j++) {
+            list.push(arr[i].results[j]);
+          }
+        }
+      }
+      state.authorPlaylistsCache[authorId] = list;
+      return list;
+    }).catch(function () {
+      return [];
+    });
+  }
+
+  function buildSeasonView(cached, targetSeason, viewStart, viewEndLimit, seedVideo) {
+    var sData = cached && cached.bySeasonData && cached.bySeasonData[targetSeason];
+    var itemsByEp = sData ? sData.itemsByEp : {};
+    var maxEpSeen = sData ? (sData.maxEpSeen || 0) : 0;
+    var epNums = Object.keys(itemsByEp).map(function (k) { return parseInt(k, 10); }).filter(function (n) { return n > 0; });
+    epNums.sort(function (a, b) { return a - b; });
+
+    var maxFound = epNums.length ? epNums[epNums.length - 1] : 0;
+    var spanMax = Math.max(maxEpSeen, maxFound);
+    var ranges = buildRangesList(spanMax);
+    var activeRangeStart = 1;
+    var filtered = [];
+
+    if (!ranges.length) {
+      for (var i = 0; i < epNums.length; i++) filtered.push(itemsByEp[epNums[i]]);
+    } else {
+      var step = spanMax > 240 ? 100 : 30;
+      var blockStart = Math.floor((Math.max(1, viewStart) - 1) / step) * step + 1;
+      var blockEnd = blockStart + step - 1;
+      activeRangeStart = blockStart;
+      var minEp = Math.min(viewStart, blockStart);
+      var maxAllowed = viewEndLimit ? Math.min(blockEnd, viewEndLimit) : blockEnd;
+      for (var j = 0; j < epNums.length; j++) {
+        var n = epNums[j];
+        if (n >= minEp && n <= maxAllowed) {
+          filtered.push(itemsByEp[n]);
+        }
+      }
+      if (!filtered.length) {
+        for (var k = 0; k < epNums.length && filtered.length < 30; k++) {
+          filtered.push(itemsByEp[epNums[k]]);
+        }
+      }
+    }
+
+    var activeIdx = 0;
+    if (seedVideo && filtered.length) {
+      for (var fi = 0; fi < filtered.length; fi++) {
+        if (filtered[fi].id === seedVideo.id) { activeIdx = fi; break; }
+      }
+    }
+
+    var seasonNums = cached ? cached.seasons.slice() : [targetSeason];
+    var hasMulti = seasonNums.length > 1 || (sData && sData.hasExplicitSeason);
+    var label = hasMulti ? (cached.baseTitle + ' (' + targetSeason + ' сезон)') : cached.baseTitle;
+
+    return {
+      episodes: filtered,
+      epIndex: activeIdx,
+      seasons: seasonNums,
+      activeSeason: targetSeason,
+      baseTitle: cached.baseTitle,
+      title: label,
+      seriesKey: cached.seriesKey,
+      ranges: ranges,
+      activeRangeStart: activeRangeStart,
+      maxDiscoveredEp: spanMax,
+      reachedEnd: Boolean(sData && sData.reachedEnd)
+    };
+  }
+
+  function discoverSeries(video, playData, requestedSeason, requestedStartEp, cb) {
+    if (typeof requestedStartEp === 'function') {
+      cb = requestedStartEp;
+      requestedStartEp = null;
+    }
     if (!video || video.is_livestream) {
       return cb({
         episodes: video ? [video] : [],
@@ -1261,7 +1417,11 @@
         activeSeason: null,
         baseTitle: (video && video.title) || '',
         title: (video && video.title) || '',
-        seriesKey: ''
+        seriesKey: '',
+        ranges: [],
+        activeRangeStart: 1,
+        maxDiscoveredEp: 0,
+        reachedEnd: true
       });
     }
 
@@ -1280,7 +1440,11 @@
         activeSeason: null,
         baseTitle: video.title || '',
         title: video.title || '',
-        seriesKey: ''
+        seriesKey: '',
+        ranges: [],
+        activeRangeStart: 1,
+        maxDiscoveredEp: 0,
+        reachedEnd: true
       });
     }
 
@@ -1288,71 +1452,70 @@
     var targetSeason = requestedSeason ? parseInt(requestedSeason, 10) : videoSeason;
     if (!targetSeason || targetSeason <= 0) targetSeason = 1;
 
+    var curEp = info ? info.episode : (tvEpisode || 1);
+    var winStart = (requestedStartEp && requestedStartEp > 0)
+      ? parseInt(requestedStartEp, 10)
+      : ((curEp <= 25) ? 1 : Math.max(1, curEp - 10));
+    var winEnd = winStart + 29;
+
     var cached = state.seriesCache[meta.seriesKey];
-    if (cached && cached.seasonsChecked && cached.bySeason && cached.bySeason[targetSeason] && cached.bySeason[targetSeason].length > 0) {
-      var cEps = cached.bySeason[targetSeason].slice();
-      var cIdx = 0;
-      for (var ci = 0; ci < cEps.length; ci++) {
-        if (cEps[ci].id === video.id) { cIdx = ci; break; }
+    var existingSData = (cached && cached.bySeasonData) ? cached.bySeasonData[targetSeason] : null;
+    var windowReady = existingSData && existingSData.overviewFetched && (tvShowId || isRangeCovered(existingSData, winStart, winEnd));
+
+    if (cached && cached.seasonsChecked && windowReady) {
+      var stepBlock = (existingSData.maxEpSeen || 0) > 240 ? 100 : 30;
+      var bStart = Math.floor((winStart - 1) / stepBlock) * stepBlock + 1;
+      var maxEnd = winEnd;
+      if (existingSData.fetchedRanges) {
+        for (var rfi = 0; rfi < existingSData.fetchedRanges.length; rfi++) {
+          var fr = existingSData.fetchedRanges[rfi];
+          if (fr.start >= bStart && fr.start <= bStart + stepBlock - 1 && fr.end > maxEnd) {
+            maxEnd = fr.end;
+          }
+        }
       }
-      var cHasSeasons = cached.seasons.length > 1 || (info && info.hasSeason) || tvSeason > 0;
-      var cLabel = cHasSeasons ? (cached.baseTitle + ' (' + targetSeason + ' сезон)') : cached.baseTitle;
-      return cb({
-        episodes: cEps,
-        epIndex: cIdx,
-        seasons: cached.seasons.slice(),
-        activeSeason: targetSeason,
-        baseTitle: cached.baseTitle,
-        title: cLabel,
-        seriesKey: meta.seriesKey
-      });
+      return cb(buildSeasonView(cached, targetSeason, bStart, maxEnd, (!requestedStartEp && targetSeason === videoSeason) ? video : null));
     }
 
     var urls = [];
     var needSeasonScan = !cached || !cached.seasonsChecked;
+    var needOverview = !existingSData || !existingSData.overviewFetched;
+
     if (needSeasonScan) {
       if (tvShowId) {
         urls.push('https://rutube.ru/api/metainfo/tv/' + tvShowId + '/season/');
       }
       if (info && info.baseTitle) {
-        urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(info.baseTitle + ' сезон 1 серия') + '&page=1&limit=30');
-        if (targetSeason >= 4) {
-          urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(info.baseTitle + ' ' + (targetSeason + 1) + ' сезон 1 серия') + '&page=1&limit=15');
+        urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(info.baseTitle + ' сезон 1 серия') + '&page=1&limit=100');
+      }
+    }
+
+    if (needOverview) {
+      if (tvShowId) {
+        var tvUrl = 'https://rutube.ru/api/metainfo/tv/' + tvShowId + '/video/?show_hidden_videos=False&page=1&limit=100';
+        if (targetSeason > 0) tvUrl += '&season=' + targetSeason;
+        urls.push(tvUrl);
+      }
+      if (info) {
+        var useSeasonInOverview = Boolean(info.hasSeason || requestedSeason || targetSeason > 1);
+        var qOverview = useSeasonInOverview ? (info.baseTitle + ' ' + targetSeason + ' сезон серия') : (info.baseTitle + ' серия');
+        urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(qOverview) + '&page=1&limit=100');
+      }
+    }
+
+    var useSeasonInWin = Boolean((info && info.hasSeason) || requestedSeason || targetSeason > 1);
+    if (info && (!existingSData || !isRangeCovered(existingSData, winStart, winEnd))) {
+      var qPrefix = useSeasonInWin ? (info.baseTitle + ' ' + targetSeason + ' сезон ') : (info.baseTitle + ' ');
+      for (var w = winStart; w <= winEnd; w += 3) {
+        var batchNums = [];
+        for (var bk = w; bk < w + 3 && bk <= winEnd; bk++) {
+          batchNums.push(bk + ' серия');
         }
+        urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(qPrefix + batchNums.join(' ')) + '&page=1&limit=50');
       }
     }
 
-    if (tvShowId) {
-      var tvUrl = 'https://rutube.ru/api/metainfo/tv/' + tvShowId + '/video/?show_hidden_videos=False&page=1&limit=100';
-      if (targetSeason > 0) tvUrl += '&season=' + targetSeason;
-      urls.push(tvUrl);
-    }
-
-    if (info) {
-      var useSeasonInQuery = Boolean(info.hasSeason || requestedSeason || targetSeason > 1);
-      var qBase = useSeasonInQuery ? (info.baseTitle + ' ' + targetSeason + ' сезон серия') : (info.baseTitle + ' серия');
-      urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(qBase) + '&page=1&limit=30');
-      urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(qBase) + '&page=2&limit=30');
-      if (!requestedSeason && info.episode > 15) {
-        var prevQ = (info.hasSeason ? (info.baseTitle + ' ' + targetSeason + ' сезон ') : (info.baseTitle + ' ')) + (info.episode - 1) + ' серия';
-        var nextQ = (info.hasSeason ? (info.baseTitle + ' ' + targetSeason + ' сезон ') : (info.baseTitle + ' ')) + (info.episode + 1) + ' серия';
-        urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(prevQ) + '&page=1&limit=15');
-        urls.push('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(nextQ) + '&page=1&limit=15');
-      }
-    }
-
-    var promises = urls.map(function (u) { return safeFetchJson(u); });
-    Promise.all(promises).then(function (responses) {
-      var seasonsMap = {};
-      if (cached && cached.seasons) {
-        for (var es = 0; es < cached.seasons.length; es++) {
-          seasonsMap[cached.seasons[es]] = true;
-        }
-      }
-      if ((info && info.hasSeason) || tvSeason > 0 || requestedSeason) {
-        seasonsMap[targetSeason] = true;
-      }
-
+    function mergeCandidates(responses, sData, seasonsMap, seasonEpCounts, authorSeasonHas, tvSeasonsMap) {
       var candidates = [];
       for (var r = 0; r < responses.length; r++) {
         var res = responses[r];
@@ -1361,7 +1524,9 @@
           for (var si = 0; si < res.length; si++) {
             var sObj = res[si];
             if (sObj && sObj.number && parseInt(sObj.number, 10) > 0) {
-              seasonsMap[parseInt(sObj.number, 10)] = true;
+              var sn = parseInt(sObj.number, 10);
+              seasonsMap[sn] = true;
+              tvSeasonsMap[sn] = true;
             }
           }
         } else if (res.results && res.results.length) {
@@ -1370,28 +1535,28 @@
           }
         }
       }
-
-      if (cached && cached.bySeason && cached.bySeason[targetSeason]) {
-        for (var k = 0; k < cached.bySeason[targetSeason].length; k++) {
-          candidates.push(cached.bySeason[targetSeason][k]);
-        }
-      }
-      if (!requestedSeason || targetSeason === videoSeason) {
+      if (!requestedSeason && !requestedStartEp && targetSeason === videoSeason) {
         candidates.push(video);
       }
 
-      var matched = [];
-      var sameAuthorInTarget = 0;
+      var seedIsNoise = isNoiseSeriesTitle(video.title);
       for (var m = 0; m < candidates.length; m++) {
         var item = candidates[m];
         if (!item || !item.id || item.is_livestream) continue;
+        if (!seedIsNoise && item.id !== video.id && isNoiseSeriesTitle(item.title)) continue;
         var itemInfo = parseSeriesInfo(item.title);
-        if (itemInfo && itemInfo.episode && itemInfo.normBase === meta.normBase && itemInfo.hasSeason) {
-          seasonsMap[itemInfo.season] = true;
+        if (itemInfo && itemInfo.episode && itemInfo.normBase === meta.normBase && itemInfo.hasSeason && itemInfo.season <= 30) {
+          if (!seasonEpCounts[itemInfo.season]) seasonEpCounts[itemInfo.season] = {};
+          seasonEpCounts[itemInfo.season][itemInfo.episode] = true;
+          if (authorId && item.author && item.author.id === authorId) {
+            authorSeasonHas[itemInfo.season] = true;
+          }
         }
 
         if (tvShowId && tvEpisode > 0 && !info) {
-          matched.push({ item: item, season: itemInfo ? itemInfo.season : targetSeason, episode: itemInfo ? itemInfo.episode : (m + 1) });
+          var tEp = itemInfo ? itemInfo.episode : (m + 1);
+          if (!sData.itemsByEp[tEp]) sData.itemsByEp[tEp] = item;
+          if (tEp > sData.maxEpSeen) sData.maxEpSeen = tEp;
           continue;
         }
         if (!itemInfo || !itemInfo.episode) continue;
@@ -1399,62 +1564,20 @@
         if (itemInfo.hasSeason && itemInfo.season !== targetSeason) continue;
         if (!itemInfo.hasSeason && targetSeason > 1) continue;
 
-        if (authorId && item.author && item.author.id === authorId) sameAuthorInTarget++;
-        matched.push({ item: item, season: targetSeason, episode: itemInfo.episode });
-      }
-
-      if (authorId && sameAuthorInTarget >= 2) {
-        matched = matched.filter(function (entry) {
-          return (!requestedSeason && entry.item.id === video.id) || (entry.item.author && entry.item.author.id === authorId);
-        });
-      }
-
-      var byEp = {};
-      for (var d = 0; d < matched.length; d++) {
-        var ent = matched[d];
-        var prev = byEp[ent.episode];
-        var prevScore = prev ? ((prev.item.id === video.id ? 4 : 0) + ((authorId && prev.item.author && prev.item.author.id === authorId) ? 2 : 0)) : -1;
-        var curScore = (ent.item.id === video.id ? 4 : 0) + ((authorId && ent.item.author && ent.item.author.id === authorId) ? 2 : 0);
-        if (!prev || curScore > prevScore || (curScore === prevScore && (ent.item.hits || 0) > (prev.item.hits || 0))) {
-          byEp[ent.episode] = ent;
+        if (itemInfo.hasSeason) sData.hasExplicitSeason = true;
+        var epN = itemInfo.episode;
+        if (epN > sData.maxEpSeen) sData.maxEpSeen = epN;
+        var prevItem = sData.itemsByEp[epN];
+        var prevScore = prevItem ? ((prevItem.id === video.id ? 4 : 0) + ((authorId && prevItem.author && prevItem.author.id === authorId) ? 2 : 0)) : -1;
+        var curScore = (item.id === video.id ? 4 : 0) + ((authorId && item.author && item.author.id === authorId) ? 2 : 0);
+        if (!prevItem || curScore > prevScore || (curScore === prevScore && (item.hits || 0) > (prevItem.hits || 0))) {
+          sData.itemsByEp[epN] = item;
         }
       }
+    }
 
-      var unique = [];
-      var epKeys = Object.keys(byEp);
-      for (var ek = 0; ek < epKeys.length; ek++) {
-        unique.push(byEp[epKeys[ek]]);
-      }
-      unique.sort(function (a, b) {
-        return a.episode - b.episode;
-      });
-
-      var finalEps = unique.map(function (u) { return u.item; });
-      if (!finalEps.length && (!requestedSeason || targetSeason === videoSeason)) {
-        finalEps = [video];
-      }
-
-      var activeIdx = 0;
-      if (finalEps.length && (!requestedSeason || targetSeason === videoSeason)) {
-        var foundIdx = -1;
-        for (var fi = 0; fi < finalEps.length; fi++) {
-          if (finalEps[fi].id === video.id) { foundIdx = fi; break; }
-        }
-        if (foundIdx !== -1) {
-          activeIdx = foundIdx;
-        } else {
-          finalEps.unshift(video);
-          activeIdx = 0;
-        }
-      }
-
-      var seasonNums = Object.keys(seasonsMap).map(function (x) { return parseInt(x, 10); }).filter(function (n) { return n > 0; });
-      if (!seasonNums.length) seasonNums = [targetSeason];
-      seasonNums.sort(function (a, b) { return a - b; });
-
-      var hasMulti = seasonNums.length > 1 || (info && info.hasSeason) || tvSeason > 0;
-      var seriesLabel = hasMulti ? (meta.baseTitle + ' (' + targetSeason + ' сезон)') : meta.baseTitle;
-
+    var promises = urls.map(function (u) { return safeFetchJson(u); });
+    Promise.all(promises).then(function (responses) {
       if (!cached) {
         cached = {
           seriesKey: meta.seriesKey,
@@ -1462,31 +1585,145 @@
           normBase: meta.normBase,
           authorId: authorId,
           tvShowId: tvShowId,
-          seasons: seasonNums,
-          seasonsChecked: true,
-          bySeason: {},
+          seasons: [],
+          seasonsChecked: false,
+          bySeasonData: {},
           seedVideo: video
         };
-      } else {
-        cached.seasons = seasonNums;
-        cached.seasonsChecked = true;
       }
-      if (finalEps.length > 0) {
-        cached.bySeason[targetSeason] = finalEps.slice();
-      }
-      if (finalEps.length > 1 || seasonNums.length > 1) {
-        state.seriesCache[meta.seriesKey] = cached;
+      var sData = cached.bySeasonData[targetSeason];
+      if (!sData) {
+        sData = {
+          itemsByEp: {},
+          maxEpSeen: 0,
+          fetchedRanges: [],
+          overviewFetched: false,
+          reachedEnd: false,
+          hasExplicitSeason: Boolean((info && info.hasSeason) || tvSeason > 0)
+        };
+        cached.bySeasonData[targetSeason] = sData;
       }
 
-      cb({
-        episodes: finalEps,
-        epIndex: activeIdx,
-        seasons: seasonNums.slice(),
-        activeSeason: targetSeason,
-        baseTitle: meta.baseTitle,
-        title: seriesLabel,
-        seriesKey: meta.seriesKey
-      });
+      var seasonsMap = {};
+      var tvSeasonsMap = {};
+      var seasonEpCounts = {};
+      var authorSeasonHas = {};
+      for (var es = 0; es < cached.seasons.length; es++) {
+        seasonsMap[cached.seasons[es]] = true;
+      }
+      if ((info && info.hasSeason) || tvSeason > 0 || requestedSeason) {
+        seasonsMap[targetSeason] = true;
+      }
+
+      mergeCandidates(responses, sData, seasonsMap, seasonEpCounts, authorSeasonHas, tvSeasonsMap);
+      sData.overviewFetched = true;
+      addFetchedRange(sData, winStart, winEnd);
+
+      var scKeys = Object.keys(seasonEpCounts);
+      for (var sk = 0; sk < scKeys.length; sk++) {
+        var sNum = parseInt(scKeys[sk], 10);
+        var countEps = Object.keys(seasonEpCounts[sNum]).length;
+        if (sNum === targetSeason || tvSeasonsMap[sNum] || authorSeasonHas[sNum] || countEps >= 2) {
+          seasonsMap[sNum] = true;
+        }
+      }
+
+      var seasonNums = Object.keys(seasonsMap).map(function (x) { return parseInt(x, 10); }).filter(function (n) { return n > 0 && n <= 30; });
+      if (!seasonNums.length) seasonNums = [targetSeason];
+      seasonNums.sort(function (a, b) { return a - b; });
+      cached.seasons = seasonNums;
+      cached.seasonsChecked = true;
+      state.seriesCache[meta.seriesKey] = cached;
+
+      // Pass 2: if missing gaps exist, try matching author playlist (if <= 320 videos) and/or individual episode queries
+      var missingGaps = [];
+      if (info && sData.maxEpSeen > 0) {
+        var checkTop = Math.min(winEnd, sData.maxEpSeen);
+        for (var ge = winStart; ge <= checkTop; ge++) {
+          if (!sData.itemsByEp[ge]) missingGaps.push(ge);
+        }
+      }
+
+      var finalize = function () {
+        if (!Object.keys(sData.itemsByEp).length && !requestedSeason && !requestedStartEp && targetSeason === videoSeason) {
+          sData.itemsByEp[curEp] = video;
+        }
+        var maxInWin = 0;
+        for (var we = winStart; we <= winEnd; we++) {
+          if (sData.itemsByEp[we] && we > maxInWin) maxInWin = we;
+        }
+        if (sData.maxEpSeen <= winEnd && maxInWin < winEnd - 2) {
+          sData.reachedEnd = true;
+        }
+        var stepB = sData.maxEpSeen > 240 ? 100 : 30;
+        var bSt = Math.floor((winStart - 1) / stepB) * stepB + 1;
+        var bMaxEnd = winEnd;
+        for (var ri = 0; ri < sData.fetchedRanges.length; ri++) {
+          var fr = sData.fetchedRanges[ri];
+          if (fr.start >= bSt && fr.start <= bSt + stepB - 1 && fr.end > bMaxEnd) {
+            bMaxEnd = fr.end;
+          }
+        }
+        cb(buildSeasonView(cached, targetSeason, bSt, bMaxEnd, (!requestedStartEp && targetSeason === videoSeason) ? video : null));
+      };
+
+      var runGapSearch = function () {
+        var remGaps = [];
+        if (info && sData.maxEpSeen > 0) {
+          var cTop = Math.min(winEnd, sData.maxEpSeen);
+          for (var g2 = winStart; g2 <= cTop; g2++) {
+            if (!sData.itemsByEp[g2]) remGaps.push(g2);
+          }
+        }
+        if (remGaps.length > 0 && remGaps.length <= 12) {
+          var gapPrefix = useSeasonInWin ? (info.baseTitle + ' ' + targetSeason + ' сезон ') : (info.baseTitle + ' ');
+          var gapPromises = remGaps.map(function (epM) {
+            return safeFetchJson('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(gapPrefix + epM + ' серия') + '&page=1&limit=25');
+          });
+          Promise.all(gapPromises).then(function (gapRes) {
+            mergeCandidates(gapRes, sData, seasonsMap, seasonEpCounts, authorSeasonHas, tvSeasonsMap);
+            finalize();
+          }).catch(finalize);
+        } else {
+          finalize();
+        }
+      };
+
+      if (missingGaps.length > 0 && authorId && !sData.playlistChecked) {
+        sData.playlistChecked = true;
+        fetchAuthorPlaylistsCached(authorId).then(function (pls) {
+          var matchedPl = null;
+          for (var pi = 0; pi < pls.length; pi++) {
+            var pl = pls[pi];
+            if (!pl || !pl.id || !pl.videos_count || pl.videos_count > 320) continue;
+            var pInfo = parseAuthorPlaylistTitle(pl.title);
+            if (!pInfo.normBase || pInfo.normBase !== meta.normBase) continue;
+            if (pInfo.season && pInfo.season !== targetSeason && !pInfo.isAll) continue;
+            if (!pInfo.season && !pInfo.isAll && targetSeason > 1) continue;
+            matchedPl = pl;
+            break;
+          }
+          if (!matchedPl) {
+            runGapSearch();
+            return;
+          }
+          var totalPages = Math.min(16, Math.ceil(matchedPl.videos_count / 20));
+          var plReqs = [];
+          for (var pp = 1; pp <= totalPages; pp++) {
+            plReqs.push(safeFetchJson('https://rutube.ru/api/playlist/custom/' + matchedPl.id + '/videos/?page=' + pp + '&limit=20'));
+          }
+          Promise.all(plReqs).then(function (plRes) {
+            mergeCandidates(plRes, sData, seasonsMap, seasonEpCounts, authorSeasonHas, tvSeasonsMap);
+            if (sData.maxEpSeen > 0) {
+              addFetchedRange(sData, 1, sData.maxEpSeen);
+              sData.reachedEnd = true;
+            }
+            runGapSearch();
+          }).catch(runGapSearch);
+        }).catch(runGapSearch);
+      } else {
+        runGapSearch();
+      }
     }).catch(function () {
       cb({
         episodes: [video],
@@ -1495,7 +1732,11 @@
         activeSeason: targetSeason,
         baseTitle: (info && info.baseTitle) || video.title || '',
         title: (info && info.baseTitle) || video.title || '',
-        seriesKey: ''
+        seriesKey: '',
+        ranges: [],
+        activeRangeStart: 1,
+        maxDiscoveredEp: 0,
+        reachedEnd: true
       });
     });
   }
@@ -1522,6 +1763,100 @@
     }
   }
 
+  function renderRangeBar() {
+    var bar = document.getElementById('tr-range-bar');
+    if (!bar) return;
+    if (state.activeCategory !== 'series' || !state.episodeRanges || state.episodeRanges.length <= 1) {
+      bar.classList.remove('visible');
+      bar.innerHTML = '';
+      if (state.focusZone === 'rangeBar') state.focusZone = 'grid';
+      return;
+    }
+    bar.classList.add('visible');
+    bar.innerHTML = '';
+    for (var i = 0; i < state.episodeRanges.length; i++) {
+      var rg = state.episodeRanges[i];
+      var isAct = (rg.start === state.activeRangeStart);
+      var isFoc = (state.focusZone === 'rangeBar' && state.rangeBarIndex === i);
+      var pill = document.createElement('div');
+      pill.className = 'tr-range-pill' + (isAct ? ' active' : '') + (isFoc ? ' focused' : '');
+      pill.textContent = rg.label;
+      bar.appendChild(pill);
+    }
+  }
+
+  function switchRange(rangeStart) {
+    var st = parseInt(rangeStart, 10);
+    if (!st || st <= 0) return;
+    var seed = state.currentVideo || (state.episodes && state.episodes[0]) || (state.videos && state.videos[0]);
+    if (!seed) return;
+    var targetSeason = state.activeSeason || 1;
+    showToast('Загрузка серий с ' + st + '...');
+    setStatus('Загрузка серий с ' + st + '...');
+    discoverSeries(seed, null, targetSeason, st, function (res) {
+      if (!res.episodes || !res.episodes.length) {
+        showToast('Серии с ' + st + ' не найдены');
+        return;
+      }
+      state.activeCategory = 'series';
+      state.seriesTitle = res.title;
+      state.availableSeasons = res.seasons;
+      state.activeSeason = res.activeSeason;
+      state.episodeRanges = res.ranges || [];
+      state.activeRangeStart = res.activeRangeStart || st;
+      state.videos = res.episodes;
+      state.episodes = res.episodes;
+      state.hasNext = false;
+      state.gridIndex = 0;
+      state.currentEpIndex = 0;
+      state.focusZone = 'grid';
+
+      var titleEl = document.getElementById('tr-title');
+      if (titleEl) titleEl.textContent = 'Серии: ' + res.title;
+      setStatus('Серии ' + state.activeRangeStart + '+  •  Показано: ' + res.episodes.length);
+      renderSeasonBar();
+      renderRangeBar();
+      renderGrid();
+      renderInfoBar();
+    });
+  }
+
+  function expandSeriesNextChunk(inDrawer) {
+    if (state.loadingMoreSeries) return;
+    var eps = inDrawer ? ((state.drawerEpisodes && state.drawerEpisodes.length) ? state.drawerEpisodes : state.episodes) : state.videos;
+    if (!eps || !eps.length) return;
+    var lastEpObj = eps[eps.length - 1];
+    var lastInfo = parseSeriesInfo(lastEpObj && lastEpObj.title);
+    var nextStart = (lastInfo && lastInfo.episode > 0) ? (lastInfo.episode + 1) : (eps.length + 1);
+    var targetSeason = inDrawer ? (state.drawerSeason || state.activeSeason || 1) : (state.activeSeason || 1);
+    var seed = state.currentVideo || eps[0];
+    if (!seed) return;
+
+    var meta = getSeriesKeyAndBase(seed, null);
+    var cached = state.seriesCache[meta.seriesKey];
+    var sData = cached && cached.bySeasonData && cached.bySeasonData[targetSeason];
+    if (sData && (sData.reachedEnd || (sData.maxEpSeen > 0 && nextStart > sData.maxEpSeen + 5))) return;
+
+    state.loadingMoreSeries = true;
+    discoverSeries(seed, null, targetSeason, nextStart, function (res) {
+      state.loadingMoreSeries = false;
+      if (!res.episodes || !res.episodes.length) return;
+      if (inDrawer) {
+        if (state.focusZone === 'epDrawer' && (state.drawerSeason || state.activeSeason || 1) === targetSeason) {
+          state.drawerEpisodes = res.episodes;
+          renderEpDrawer();
+        }
+      } else if (state.activeCategory === 'series' && (state.activeSeason || 1) === targetSeason) {
+        state.videos = res.episodes;
+        state.episodes = res.episodes;
+        state.episodeRanges = res.ranges || state.episodeRanges;
+        setStatus('Серий: ' + res.episodes.length + (res.maxDiscoveredEp ? (' (из ~' + res.maxDiscoveredEp + ')') : '') + ' • Без рекламы');
+        renderRangeBar();
+        renderGrid();
+      }
+    });
+  }
+
   function switchSeason(targetSeason, inDrawer) {
     var sNum = parseInt(targetSeason, 10);
     if (!sNum || sNum <= 0) return;
@@ -1533,7 +1868,7 @@
       var subEl = document.getElementById('tr-ep-sub');
       if (subEl) subEl.textContent = 'Загрузка ' + sNum + ' сезона...';
       renderEpDrawer();
-      discoverSeries(seed, null, sNum, function (res) {
+      discoverSeries(seed, null, sNum, 1, function (res) {
         if (state.focusZone !== 'epDrawer' || state.drawerSeason !== sNum) return;
         if (res.episodes && res.episodes.length > 0) {
           state.drawerEpisodes = res.episodes;
@@ -1554,7 +1889,7 @@
 
     showToast('Загрузка ' + sNum + ' сезона...');
     setStatus('Загрузка ' + sNum + ' сезона...');
-    discoverSeries(seed, null, sNum, function (res) {
+    discoverSeries(seed, null, sNum, 1, function (res) {
       if (!res.episodes || !res.episodes.length) {
         showToast(sNum + ' сезон не найден');
         return;
@@ -1563,6 +1898,9 @@
       state.seriesTitle = res.title;
       state.availableSeasons = res.seasons;
       state.activeSeason = res.activeSeason;
+      state.episodeRanges = res.ranges || [];
+      state.activeRangeStart = res.activeRangeStart || 1;
+      state.rangeBarIndex = 0;
       state.videos = res.episodes;
       state.episodes = res.episodes;
       state.hasNext = false;
@@ -1574,6 +1912,7 @@
       if (titleEl) titleEl.textContent = 'Серии: ' + res.title;
       setStatus('Сезон ' + sNum + ' • Серий: ' + res.episodes.length + ' • Без рекламы');
       renderSeasonBar();
+      renderRangeBar();
       renderGrid();
       renderInfoBar();
     });
@@ -1583,7 +1922,7 @@
     if (!video) return;
     showToast('Поиск серий и сезонов...');
     setStatus('Поиск серий и сезонов...');
-    discoverSeries(video, null, null, function (res) {
+    discoverSeries(video, null, null, null, function (res) {
       var eps = res.episodes || [];
       if (eps.length <= 1 && (!res.seasons || res.seasons.length <= 1)) {
         setStatus('Видео: ' + state.videos.length + ' • Без рекламы');
@@ -1595,6 +1934,12 @@
       state.availableSeasons = res.seasons || [];
       state.activeSeason = res.activeSeason || 1;
       state.seasonBarIndex = Math.max(0, state.availableSeasons.indexOf(state.activeSeason));
+      state.episodeRanges = res.ranges || [];
+      state.activeRangeStart = res.activeRangeStart || 1;
+      state.rangeBarIndex = 0;
+      for (var ri = 0; ri < state.episodeRanges.length; ri++) {
+        if (state.episodeRanges[ri].start === state.activeRangeStart) { state.rangeBarIndex = ri; break; }
+      }
       state.videos = eps;
       state.hasNext = false;
       state.episodes = eps;
@@ -1607,10 +1952,11 @@
       var sp = document.getElementById('tr-search-panel');
       if (sp) sp.classList.remove('visible');
       updateInfoBarVisibility();
-      setStatus((state.availableSeasons.length > 1 ? ('Сезонов: ' + state.availableSeasons.length + ' • ') : '') + 'Серий: ' + eps.length + ' • Без рекламы');
-      showToast('Найдено серий: ' + eps.length + (state.availableSeasons.length > 1 ? (' (сезонов: ' + state.availableSeasons.length + ')') : ''));
+      setStatus((state.availableSeasons.length > 1 ? ('Сезонов: ' + state.availableSeasons.length + ' • ') : '') + 'Серий: ' + eps.length + (res.maxDiscoveredEp > eps.length ? (' (из ~' + res.maxDiscoveredEp + ')') : '') + ' • Без рекламы');
+      showToast('Найдено серий: ' + eps.length + (res.maxDiscoveredEp > eps.length ? (' / ~' + res.maxDiscoveredEp) : '') + (state.availableSeasons.length > 1 ? (' (сезонов: ' + state.availableSeasons.length + ')') : ''));
       renderSidebar();
       renderSeasonBar();
+      renderRangeBar();
       renderGrid();
       renderInfoBar();
     });
@@ -1650,6 +1996,8 @@
       state.seriesTitle = '';
       state.availableSeasons = [];
       state.activeSeason = null;
+      state.episodeRanges = [];
+      state.activeRangeStart = 1;
     }
 
     fetch('https://rutube.ru/api/play/options/' + video.id + '/?no_404=true&referer=https://rutube.ru', { credentials: 'include' })
@@ -1668,13 +2016,15 @@
         openPlayer(video, m3u8);
 
         if (!state.currentIsLive && (state.episodes.length <= 1 || existingEpIdx === -1)) {
-          discoverSeries(video, data, null, function (res) {
+          discoverSeries(video, data, null, null, function (res) {
             if (!state.currentVideo || state.currentVideo.id !== video.id) return;
             state.episodes = res.episodes;
             state.currentEpIndex = res.epIndex;
             state.seriesTitle = res.title;
             state.availableSeasons = res.seasons || [];
             state.activeSeason = res.activeSeason || 1;
+            state.episodeRanges = res.ranges || [];
+            state.activeRangeStart = res.activeRangeStart || 1;
             if (state.focusZone === 'epDrawer' && (!state.drawerEpisodes || !state.drawerEpisodes.length)) {
               state.drawerEpisodes = res.episodes.slice();
               state.drawerSeason = state.activeSeason;
@@ -2033,6 +2383,40 @@
     }
   }
 
+  function advanceToNextSeason(seed) {
+    if (state.availableSeasons && state.availableSeasons.length > 1 && state.activeSeason) {
+      var sIdx = state.availableSeasons.indexOf(state.activeSeason);
+      if (sIdx !== -1 && sIdx + 1 < state.availableSeasons.length) {
+        var nextSeason = state.availableSeasons[sIdx + 1];
+        showToast('Переход к ' + nextSeason + ' сезону...');
+        discoverSeries(seed, null, nextSeason, 1, function (res) {
+          if (res.episodes && res.episodes.length > 0) {
+            state.episodes = res.episodes;
+            state.activeSeason = res.activeSeason;
+            state.seriesTitle = res.title;
+            state.availableSeasons = res.seasons || state.availableSeasons;
+            state.episodeRanges = res.ranges || [];
+            state.activeRangeStart = res.activeRangeStart || 1;
+            if (state.activeCategory === 'series') {
+              state.videos = res.episodes;
+              var titleEl = document.getElementById('tr-title');
+              if (titleEl) titleEl.textContent = 'Серии: ' + res.title;
+              renderSeasonBar();
+              renderRangeBar();
+              renderGrid();
+            }
+            playEpisodeAt(0);
+          } else {
+            showToast('Это последняя серия');
+            closePlayer(false);
+          }
+        });
+        return true;
+      }
+    }
+    return false;
+  }
+
   function playNextVideo() {
     if (state.episodes && state.episodes.length > 0) {
       if (state.currentEpIndex + 1 < state.episodes.length) {
@@ -2041,34 +2425,42 @@
         playEpisodeAt(state.currentEpIndex + 1);
         return;
       }
-      if (state.availableSeasons && state.availableSeasons.length > 1 && state.activeSeason) {
-        var sIdx = state.availableSeasons.indexOf(state.activeSeason);
-        if (sIdx !== -1 && sIdx + 1 < state.availableSeasons.length) {
-          var nextSeason = state.availableSeasons[sIdx + 1];
-          var seed = state.currentVideo || state.episodes[0];
-          showToast('Переход к ' + nextSeason + ' сезону...');
-          discoverSeries(seed, null, nextSeason, function (res) {
-            if (res.episodes && res.episodes.length > 0) {
+      var seed = state.currentVideo || state.episodes[state.episodes.length - 1];
+      var curInfo = parseSeriesInfo(seed && seed.title);
+      if (!state.currentIsLive && curInfo && curInfo.episode > 0) {
+        var meta = getSeriesKeyAndBase(seed, null);
+        var cached = state.seriesCache[meta.seriesKey];
+        var sData = cached && cached.bySeasonData && cached.bySeasonData[state.activeSeason || 1];
+        if (!sData || !sData.reachedEnd) {
+          var wantEp = curInfo.episode + 1;
+          showToast('Загрузка ' + wantEp + ' серии...');
+          discoverSeries(seed, null, state.activeSeason || 1, wantEp, function (res) {
+            var nextIdx = -1;
+            if (res.episodes && res.episodes.length) {
+              for (var i = 0; i < res.episodes.length; i++) {
+                var ei = parseSeriesInfo(res.episodes[i].title);
+                if (ei && ei.episode >= wantEp) { nextIdx = i; break; }
+              }
+            }
+            if (nextIdx !== -1) {
               state.episodes = res.episodes;
-              state.activeSeason = res.activeSeason;
-              state.seriesTitle = res.title;
-              state.availableSeasons = res.seasons || state.availableSeasons;
+              state.episodeRanges = res.ranges || state.episodeRanges;
+              state.activeRangeStart = res.activeRangeStart || state.activeRangeStart;
               if (state.activeCategory === 'series') {
                 state.videos = res.episodes;
-                var titleEl = document.getElementById('tr-title');
-                if (titleEl) titleEl.textContent = 'Серии: ' + res.title;
-                renderSeasonBar();
+                renderRangeBar();
                 renderGrid();
               }
-              playEpisodeAt(0);
-            } else {
-              showToast('Это последняя серия');
+              playEpisodeAt(nextIdx);
+            } else if (!advanceToNextSeason(seed)) {
+              showToast('Это последняя доступная серия');
               closePlayer(false);
             }
           });
           return;
         }
       }
+      if (advanceToNextSeason(seed)) return;
       if (state.episodes.length > 1) {
         showToast('Это последняя доступная серия');
         closePlayer(false);
@@ -2093,16 +2485,13 @@
       setSavedPosition(state.currentVideo.id, 99999999, 100);
     }
     if (!state.currentIsLive && state.episodes && state.episodes.length > 0) {
-      var hasNextEp = state.currentEpIndex + 1 < state.episodes.length;
-      var sIdx = (state.availableSeasons && state.availableSeasons.length > 1 && state.activeSeason)
-        ? state.availableSeasons.indexOf(state.activeSeason) : -1;
-      var hasNextSeason = sIdx !== -1 && sIdx + 1 < state.availableSeasons.length;
-      if (hasNextEp || hasNextSeason) {
+      var curInfo = parseSeriesInfo(state.currentVideo && state.currentVideo.title);
+      if (state.episodes.length > 1 || (curInfo && curInfo.episode > 0)) {
         playNextVideo();
         return;
       }
     }
-    if (!state.currentIsLive && state.gridIndex + 1 < state.videos.length && !(state.episodes && state.episodes.length > 1)) {
+    if (!state.currentIsLive && state.gridIndex + 1 < state.videos.length) {
       showToast('Следующее видео...');
       playNextVideo();
     } else {
@@ -2572,8 +2961,13 @@
       return;
     }
     if (code === 40) {
-      state.focusZone = 'grid';
+      if (state.episodeRanges && state.episodeRanges.length > 1) {
+        state.focusZone = 'rangeBar';
+      } else {
+        state.focusZone = 'grid';
+      }
       renderSeasonBar();
+      renderRangeBar();
       renderGrid();
     } else if (code === 37) {
       if (state.seasonBarIndex > 0) {
@@ -2595,6 +2989,47 @@
     }
   }
 
+  function handleRangeBarKey(code) {
+    if (code === 10009 || code === 27 || code === 8) {
+      state.focusZone = 'sidebar';
+      renderSidebar();
+      renderRangeBar();
+      return;
+    }
+    if (code === 38) {
+      if (state.availableSeasons && state.availableSeasons.length > 1) {
+        state.seasonBarIndex = Math.max(0, state.availableSeasons.indexOf(state.activeSeason));
+        state.focusZone = 'seasonBar';
+      } else {
+        state.focusZone = 'sidebar';
+      }
+      renderSidebar();
+      renderSeasonBar();
+      renderRangeBar();
+    } else if (code === 40) {
+      state.focusZone = 'grid';
+      renderRangeBar();
+      renderGrid();
+    } else if (code === 37) {
+      if (state.rangeBarIndex > 0) {
+        state.rangeBarIndex--;
+        renderRangeBar();
+      } else {
+        state.focusZone = 'sidebar';
+        renderSidebar();
+        renderRangeBar();
+      }
+    } else if (code === 39) {
+      if (state.rangeBarIndex + 1 < state.episodeRanges.length) {
+        state.rangeBarIndex++;
+        renderRangeBar();
+      }
+    } else if (code === 13) {
+      var pickedRange = state.episodeRanges[state.rangeBarIndex];
+      if (pickedRange) switchRange(pickedRange.start);
+    }
+  }
+
   function handleSidebarKey(code) {
     if (code === 10009 || code === 27 || code === 8) {
       openExitModal();
@@ -2610,6 +3045,8 @@
       } else if (state.activeCategory === 'series' && state.availableSeasons.length > 1) {
         state.seasonBarIndex = Math.max(0, state.availableSeasons.indexOf(state.activeSeason));
         state.focusZone = 'seasonBar';
+      } else if (state.activeCategory === 'series' && state.episodeRanges.length > 1) {
+        state.focusZone = 'rangeBar';
       } else if (state.videos.length > 0) {
         state.focusZone = 'grid';
       }
@@ -2630,6 +3067,7 @@
     }
     renderSidebar();
     renderSeasonBar();
+    renderRangeBar();
     renderKeyboard();
     renderGrid();
   }
@@ -2653,6 +3091,8 @@
     } else if (code === 38) {
       if (state.gridIndex - cols >= 0) {
         state.gridIndex -= cols;
+      } else if (state.activeCategory === 'series' && state.episodeRanges.length > 1) {
+        state.focusZone = 'rangeBar';
       } else if (state.activeCategory === 'series' && state.availableSeasons.length > 1) {
         state.seasonBarIndex = Math.max(0, state.availableSeasons.indexOf(state.activeSeason));
         state.focusZone = 'seasonBar';
@@ -2667,9 +3107,13 @@
         state.gridIndex += cols;
         if (state.hasNext && state.gridIndex >= state.videos.length - 6) {
           loadCategory(state.activeCategory, state.page + 1, false);
+        } else if (state.activeCategory === 'series' && state.gridIndex >= state.videos.length - 6) {
+          expandSeriesNextChunk(false);
         }
       } else if (state.hasNext) {
         loadCategory(state.activeCategory, state.page + 1, false);
+      } else if (state.activeCategory === 'series') {
+        expandSeriesNextChunk(false);
       }
     } else if (code === 13) {
       var item = state.videos[state.gridIndex];
@@ -2681,6 +3125,7 @@
     }
     renderSidebar();
     renderSeasonBar();
+    renderRangeBar();
     renderKeyboard();
     renderGrid();
   }
@@ -2720,6 +3165,9 @@
       renderEpDrawer();
     } else if (code === 40) {
       if (state.epDrawerIndex + 1 < epsToShow.length) state.epDrawerIndex++;
+      if (state.epDrawerIndex >= epsToShow.length - 3) {
+        expandSeriesNextChunk(true);
+      }
       renderEpDrawer();
     } else if (code === 13) {
       var targetIdx = state.epDrawerIndex;
@@ -2803,6 +3251,7 @@
     else if (state.focusZone === 'player') handlePlayerKey(code);
     else if (state.focusZone === 'keyboard') handleKeyboardKey(code);
     else if (state.focusZone === 'seasonBar') handleSeasonBarKey(code);
+    else if (state.focusZone === 'rangeBar') handleRangeBarKey(code);
     else if (state.focusZone === 'sidebar') handleSidebarKey(code);
     else if (state.focusZone === 'grid') handleGridKey(code);
   }
