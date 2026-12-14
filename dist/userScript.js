@@ -1,12 +1,16 @@
 (function () {
   'use strict';
 
+  // Бесплатный ключ с themoviedb.org: постеры, описания и рейтинг (можно оставить пустым)
+  var TMDB_KEY = 'e4921397c601ba9c4cbc34e70e4e9d76';
+
   if (window !== window.top) return;
   if (window.__TIZEN_RUTUBE_LOADED__) return;
   window.__TIZEN_RUTUBE_LOADED__ = true;
 
   var CATEGORIES = [
     { id: 'top', name: 'В топе', icon: '🔥', url: 'https://rutube.ru/api/tags/video/6716/?sort=tagged_d&show_hidden_videos=False' },
+    { id: 'cinema', name: 'Кинотеатр', icon: '🍿', url: null },
     { id: 'search', name: 'Поиск', icon: '🔍', url: null },
     { id: 'history', name: 'История', icon: '🕒', url: null },
     { id: 'favorites', name: 'Избранное', icon: '⭐', url: null },
@@ -1044,6 +1048,7 @@
   }
 
   function loadCategory(catId, page, reset) {
+    hideHome();
     state.activeCategory = catId;
     var catObj = findCategory(catId);
     var titleEl = document.getElementById('tr-title');
@@ -1929,6 +1934,7 @@
         showToast('Серии для этого видео не найдены');
         return;
       }
+      hideHome();
       state.activeCategory = 'series';
       state.seriesTitle = res.title;
       state.availableSeasons = res.seasons || [];
@@ -1975,7 +1981,8 @@
   }
 
   function playVideo(video) {
-    if (!video || !video.id) return;
+    if (!video || !video.id || keepDub(video)) return;
+    state.playReq = (state.playReq || 0) + 1;
     state.currentVideo = video;
     state.currentIsLive = Boolean(video.is_livestream);
     saveHistory(video);
@@ -2014,6 +2021,7 @@
         }
         if (!vodUrl && liveUrl) state.currentIsLive = true;
         openPlayer(video, m3u8);
+        setupCaptions(data);
 
         if (!state.currentIsLive && (state.episodes.length <= 1 || existingEpIdx === -1)) {
           discoverSeries(video, data, null, null, function (res) {
@@ -2125,6 +2133,9 @@
   }
 
   function closePlayer(silent) {
+    state.playReq = (state.playReq || 0) + 1;
+    closePick();
+    selectCaption(null);
     var videoEl = document.getElementById('tr-video');
     if (state.currentVideo && !state.currentIsLive && videoEl && videoEl.duration) {
       setSavedPosition(state.currentVideo.id, videoEl.currentTime, videoEl.duration);
@@ -2140,8 +2151,8 @@
     if (drawer) drawer.classList.remove('visible');
     document.getElementById('tr-player-wrap').classList.remove('visible');
     if (!silent) {
-      state.focusZone = 'grid';
-      renderGrid();
+      state.focusZone = state.homeOpen ? 'home' : 'grid';
+      if (state.homeOpen) renderHome(); else renderGrid();
     }
   }
 
@@ -2287,6 +2298,10 @@
     }
     actions.push({ id: 'fav', label: isFav ? '★ В избр.' : '☆ Избр.' });
     actions.push({ id: 'restart', label: '⏮ С начала' });
+    if (!state.currentIsLive) {
+      actions.push({ id: 'voice', label: '🎙 Озвучка' });
+      actions.push({ id: 'subs', label: '💬 Субтитры' });
+    }
     actions.push({ id: 'quality', label: '📺 ' + qLabel });
     actions.push({ id: 'speed', label: '⚡ ' + spdLabel });
     actions.push({ id: 'sleep', label: sleepLabel });
@@ -2527,7 +2542,7 @@
       state.sleepTimer = setTimeout(function () {
         state.sleepMinutes = 0;
         showToast('Таймер сна сработал');
-        if (state.focusZone === 'player' || state.focusZone === 'epDrawer') {
+        if (state.focusZone === 'player' || state.focusZone === 'epDrawer' || state.focusZone === 'pickMenu') {
           closePlayer(false);
         }
       }, nextMin * 60 * 1000);
@@ -2582,6 +2597,10 @@
       v.currentTime = 0;
       showToast('С начала');
       showOsd();
+    } else if (act.id === 'voice') {
+      openVoiceMenu();
+    } else if (act.id === 'subs') {
+      openSubMenu();
     } else if (act.id === 'quality') {
       cycleQuality(1);
     } else if (act.id === 'speed') {
@@ -3061,6 +3080,7 @@
         state.kbRow = 0;
         state.kbCol = 0;
       }
+      if (cat.id === 'cinema') { openHome(); return; }
       loadCategory(cat.id, 1, true);
       if (cat.id === 'search') state.focusZone = 'keyboard';
       else state.focusZone = 'grid';
@@ -3119,7 +3139,8 @@
       var item = state.videos[state.gridIndex];
       if (item) {
         if (item._isChannelCard) openAuthorChannel(item);
-        else playVideo(item);
+        else if (item.is_livestream) playVideo(item);
+        else openCard(item);
       }
       return;
     }
@@ -3224,6 +3245,495 @@
     return null;
   }
 
+  // ===== Кинотеатр: озвучки и субтитры =====
+  var DUBS = [
+    ['LostFilm', /lost\s?film|лостфильм/i], ['Кубик в Кубе', /кубик\s*в\s*кубе/i],
+    ['NewStudio', /new\s?studio/i], ['HDrezka', /hd\s?rezka|резка/i], ['Jaskier', /jaskier/i],
+    ['AlexFilm', /alex\s?film/i], ['Кураж-Бамбей', /кураж.?бамбей/i],
+    ['AniLibria', /ani\s?libria|анилибри/i], ['AniDub', /ani\s?dub|анидаб/i],
+    ['Студийная Банда', /студийная\s*банда/i], ['SHIZA', /shiza/i], ['Dream Cast', /dream\s?cast/i],
+    ['Дубляж', /дубл(яж|ир)/i], ['Оригинал / субтитры', /оригинал|original|субтитр|\beng\b/i]
+  ];
+  function detectDub(v) {
+    var t = (v.title || '') + ' ' + ((v.author && v.author.name) || '');
+    for (var i = 0; i < DUBS.length; i++) if (DUBS[i][1].test(t)) return DUBS[i][0];
+    return 'Озвучка не указана';
+  }
+  function movieBase(title) {
+    var n = normalizeSeriesBase(String(title || '').split(/[|(\[\/]/)[0]);
+    var junk = /^(фильм|смотреть|онлайн|полностью|hd|fhd|4k|1080p|720p|19\d\d|20\d\d|дубляж|озвучка|lostfilm|hdrezka)$/;
+    return n.split(' ').filter(function (w) { return !junk.test(w); }).join(' ') || n;
+  }
+  function isSameContent(cur, r) {
+    if (isNoiseSeriesTitle(r.title)) return false;
+    var diff = cur.duration ? Math.abs((r.duration || 0) - cur.duration) / cur.duration : 0;
+    var a = parseSeriesInfo(cur.title), b = parseSeriesInfo(r.title);
+    if (a) return Boolean(b) && a.episode === b.episode && a.season === b.season && movieBase(a.baseTitle) === movieBase(b.baseTitle) && diff < 0.15;
+    if (b) return false;
+    var base = movieBase(cur.title);
+    if (movieBase(r.title) === base) return diff < 0.12;
+    return base.length >= 5 && (' ' + normalizeSeriesBase(r.title) + ' ').indexOf(' ' + base + ' ') !== -1 && diff < 0.03;
+  }
+
+  function openPick(title, items) {
+    state.pick = { title: title, items: items, index: 0, back: state.focusZone };
+    state.focusZone = 'pickMenu';
+    renderPick();
+  }
+  function renderPick() {
+    var box = document.getElementById('tr-pick');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'tr-pick';
+      box.style.cssText = 'position:fixed;top:0;right:0;bottom:0;width:36rem;overflow-y:auto;padding:1.6rem;background:rgba(11,15,25,.96);color:#fff;z-index:1000000;font-size:1.2rem';
+      document.getElementById('tr-root').appendChild(box);
+    }
+    box.style.display = 'block';
+    box.innerHTML = '<div style="font-size:1.5rem;margin-bottom:1rem">' + escHtml(state.pick.title) + '</div>' +
+      state.pick.items.map(function (it, i) {
+        return '<div style="padding:.8rem;border-radius:.5rem;' + (i === state.pick.index ? 'background:#0369a1' : '') + '">' +
+          escHtml(it.label) + '<div style="opacity:.65;font-size:.9rem">' + escHtml(it.sub || '') + '</div></div>';
+      }).join('');
+    var el = box.children[state.pick.index + 1];
+    if (el) ensureVisible(box, el);
+  }
+  function closePick() {
+    var box = document.getElementById('tr-pick');
+    if (box) box.style.display = 'none';
+    if (state.focusZone === 'pickMenu') state.focusZone = state.pick.back;
+  }
+  function handlePickKey(code) {
+    var n = state.pick.items.length;
+    if (code === 38 || code === 40) {
+      state.pick.index = (state.pick.index + (code === 40 ? 1 : n - 1)) % n;
+      renderPick();
+    } else if (code === 13) {
+      var it = state.pick.items[state.pick.index];
+      closePick();
+      it.run();
+      if (state.focusZone === 'player') showOsd();
+    } else if (code === 10009 || code === 27 || code === 8 || code === 37) {
+      closePick();
+      showOsd();
+    }
+  }
+
+  function switchVersion(video) {
+    var v = document.getElementById('tr-video');
+    var pos = v.currentTime, dur = v.duration;
+    closePlayer(true);
+    setSavedPosition(video.id, pos, dur);
+    state.episodes = [];
+    playVideo(video);
+  }
+  function seriesKey(v) { var i = parseSeriesInfo(v.title); return i ? movieBase(i.baseTitle) : ''; }
+  function dubMap() { try { return JSON.parse(readPref('tr_dubmap') || '{}'); } catch (e) { return {}; } }
+  function lockDub(video, dub) {
+    var k = seriesKey(video), m = dubMap();
+    if (!k || dub === 'Озвучка не указана') return;
+    m[k] = dub;
+    writePref('tr_dubmap', JSON.stringify(m));
+  }
+  function findVersions(cur) {
+    var info = parseSeriesInfo(cur.title);
+    var q = info ? info.baseTitle + ' ' + info.season + ' сезон ' + info.episode + ' серия' : movieBase(cur.title);
+    return Promise.all(['', ' озвучка', ' дубляж'].map(function (tail) {
+      return safeFetchJson('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q + tail) + '&page=1&limit=50');
+    })).then(function (res) {
+      var seen = {}, perDub = {}, found = [];
+      seen[cur.id] = true;
+      res.forEach(function (d) {
+        ((d && d.results) || []).forEach(function (r) {
+          if (seen[r.id] || !isSameContent(cur, r)) return;
+          seen[r.id] = true;
+          var dub = detectDub(r);
+          perDub[dub] = (perDub[dub] || 0) + 1;
+          if (perDub[dub] <= 3) found.push({ dub: dub, video: serializeVideo(r) });
+        });
+      });
+      var pref = readPref('tr_dub');
+      function rank(x) { return x.dub === pref ? 0 : (x.dub === 'Озвучка не указана' ? 2 : 1); }
+      return found.sort(function (a, b) { return rank(a) - rank(b) || a.dub.localeCompare(b.dub); });
+    });
+  }
+  // Следующие серии: та же озвучка, что выбрана для сериала
+  function keepDub(video) {
+    var want = dubMap()[seriesKey(video)];
+    var inList = state.episodes.length > 1 && state.episodes.some(function (e) { return e.id === video.id; });
+    if (!want || !inList || video._dubOk || detectDub(video) === want) return false;
+    var req = state.playReq = (state.playReq || 0) + 1;
+    showToast('Ищу серию в озвучке ' + want + '...');
+    findVersions(video).then(function (list) {
+      if (req !== state.playReq) return;
+      var hit = list.filter(function (x) { return x.dub === want; })[0];
+      var next = hit ? hit.video : video;
+      next._dubOk = true;
+      state.episodes = state.episodes.map(function (e) { return e.id === video.id ? next : e; });
+      if (!hit) showToast('В этой озвучке серии не нашлось');
+      playVideo(next);
+    });
+    return true;
+  }
+  function openVoiceMenu() {
+    var zone = state.focusZone;
+    function current() { return zone === 'card' ? state.card && state.card.video : state.currentVideo; }
+    var cur = current();
+    if (!cur) return;
+    var list = zone === 'card' && state.card.meta ? state.card.versions.filter(function (x) { return x.video.id !== cur.id; }) : null;
+    showToast('Ищу другие озвучки...');
+    (list ? Promise.resolve(list) : findVersions(cur)).then(function (found) {
+      if (state.focusZone !== zone || current() !== cur) return;
+      var items = [{ label: '✓ Сейчас: ' + detectDub(cur), sub: cur.title, run: function () {} }];
+      var tracks = (zone !== 'card' && state.hls && state.hls.audioTracks) || [];
+      if (tracks.length > 1) tracks.forEach(function (t, i) {
+        items.push({ label: '🔊 Дорожка: ' + (t.name || t.lang || (i + 1)), run: function () { state.hls.audioTrack = i; } });
+      });
+      found.forEach(function (x) {
+        items.push({
+          label: x.dub,
+          sub: ((x.video.author && x.video.author.name) || '') + ', ' + formatDuration(x.video.duration) + ', ' + x.video.title,
+          run: function () {
+            lockDub(x.video, x.dub);
+            writePref('tr_dub', x.dub);
+            x.video._dubOk = true;
+            if (zone !== 'card') switchVersion(x.video); else if (state.card.meta) setCardVideo(state.card, x.video); else openCard(x.video);
+          }
+        });
+      });
+      if (items.length === 1) { showToast('Других версий не нашлось'); return; }
+      openPick('🎙 Озвучка', items);
+    });
+  }
+
+  // ===== Главная кинотеатра (каталог TMDB, видео с Rutube) =====
+  var SHELVES = [
+    ['Популярное', '/trending/movie/week'], ['Новинки', '/movie/now_playing'], ['Сериалы', '/tv/popular'],
+    ['Комедии', '/discover/movie', 35], ['Боевики', '/discover/movie', 28],
+    ['Фантастика', '/discover/movie', 878], ['Мультфильмы', '/discover/movie', 16]
+  ];
+  function tmdb(path, genre) {
+    return fetch('https://api.themoviedb.org/3' + path + '?language=ru-RU&api_key=' + TMDB_KEY + (genre ? '&with_genres=' + genre : ''))
+      .then(function (r) { return r.json(); })
+      .catch(function () { return null; });
+  }
+  function toMeta(r) {
+    return {
+      id: r.id, tv: !r.title, title: r.title || r.name, orig: r.original_title || r.original_name,
+      year: String(r.release_date || r.first_air_date || '').slice(0, 4),
+      art: 'https://image.tmdb.org/t/p/w342' + r.poster_path, desc: r.overview || '',
+      rating: r.vote_average ? '★ ' + r.vote_average.toFixed(1) + ' TMDB' : ''
+    };
+  }
+  function openHome() {
+    var h = state.home = state.home || { row: 0, cols: {}, shelves: null, pending: 0 };
+    state.homeOpen = true;
+    state.focusZone = 'home';
+    if (TMDB_KEY && !h.shelves) {
+      h.pending = SHELVES.length;
+      h.shelves = SHELVES.map(function (x) { return { name: x[0], items: [] }; });
+      SHELVES.forEach(function (x, i) {
+        tmdb(x[1], x[2]).then(function (d) {
+          h.shelves[i].items = ((d && d.results) || []).filter(function (r) { return r.poster_path; }).map(toMeta);
+          h.pending--;
+          if (state.homeOpen) renderHome();
+        });
+      });
+    }
+    renderHome();
+  }
+  function hideHome() {
+    state.homeOpen = false;
+    if (state.focusZone === 'home') state.focusZone = 'grid';
+    var box = document.getElementById('tr-home');
+    if (box) box.style.display = 'none';
+    var h = state.home;
+    if (h && h.shelves && !h.pending && !h.shelves.some(function (x) { return x.items.length; })) h.shelves = null;
+  }
+  function homeRows() {
+    var seen = state.history.filter(function (v) { return getSavedPosition(v.id); }).slice(0, 20);
+    var rows = seen.length ? [{ name: 'Продолжить просмотр', items: seen.map(function (v) { return { video: v, title: v.title, art: v.thumbnail_url }; }) }] : [];
+    return rows.concat(((state.home && state.home.shelves) || []).filter(function (x) { return x.items.length; }));
+  }
+  function renderHome() {
+    var box = document.getElementById('tr-home');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'tr-home';
+      box.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:998000;background:#0b1220;color:#fff;overflow:hidden;padding:2rem 3rem';
+      document.getElementById('tr-root').appendChild(box);
+    }
+    box.style.display = 'block';
+    var h = state.home, rows = homeRows();
+    h.row = Math.max(0, Math.min(h.row, rows.length - 1));
+    var msg = '';
+    if (!TMDB_KEY) msg = 'Для каталога впишите ключ themoviedb.org в TMDB_KEY. Обычный RuTube открывается кнопкой «Назад».';
+    else if (h.pending) msg = 'Загружаю каталог...';
+    else if (!h.shelves.some(function (x) { return x.items.length; })) msg = 'Каталог не загрузился. Проверьте TMDB_KEY и интернет, затем откройте раздел заново.';
+    box.innerHTML = '<div style="font-size:2rem;font-weight:700">🍿 Кинотеатр<span style="font-size:1.1rem;font-weight:400;opacity:.6;margin-left:2rem">«Назад»: обычный RuTube</span></div>' +
+      '<div style="margin-top:.6rem;font-size:1.2rem">' + msg + '</div>' +
+      rows.slice(h.row, h.row + 2).map(function (row, ri) {
+        var col = Math.min(h.cols[row.name] || 0, row.items.length - 1), from = Math.max(0, col - 2);
+        return '<div style="margin-top:1.2rem;font-size:1.5rem">' + row.name + '</div><div style="display:flex;margin-top:.6rem">' +
+          row.items.slice(from, from + 8).map(function (it, i) {
+            var on = ri === 0 && from + i === col;
+            return '<div style="width:11rem;flex-shrink:0;margin-right:1.2rem">' +
+              '<img src="' + escHtml(it.art || '') + '" style="width:11rem;height:15.5rem;object-fit:cover;border-radius:.6rem;border:.3rem solid ' + (on ? '#38bdf8' : 'transparent') + '">' +
+              '<div style="font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:' + (on ? 1 : 0.6) + '">' + escHtml(it.title) + '</div></div>';
+          }).join('') + '</div>';
+      }).join('') +
+      '<div style="position:absolute;right:2rem;bottom:.6rem;font-size:.8rem;opacity:.4">This product uses the TMDB API but is not endorsed or certified by TMDB.</div>';
+  }
+  function handleHomeKey(code) {
+    var h = state.home, rows = homeRows(), row = rows[h.row];
+    if (code === 10009 || code === 27 || code === 8) {
+      hideHome();
+      state.focusZone = 'sidebar';
+      renderSidebar();
+      renderGrid();
+      return;
+    }
+    if (!row) return;
+    var col = Math.min(h.cols[row.name] || 0, row.items.length - 1);
+    if (code === 38 || code === 40) h.row = Math.max(0, Math.min(rows.length - 1, h.row + (code === 40 ? 1 : -1)));
+    else if (code === 37 || code === 39) h.cols[row.name] = Math.max(0, Math.min(row.items.length - 1, col + (code === 39 ? 1 : -1)));
+    else if (code === 13) {
+      var it = row.items[col];
+      if (it.video) openCard(it.video); else openCatalog(it);
+      return;
+    }
+    renderHome();
+  }
+
+  function matchesMeta(r, meta, runtime) {
+    if (isNoiseSeriesTitle(r.title)) return false;
+    var names = [meta.title, meta.orig].map(normalizeSeriesBase).filter(Boolean);
+    var info = parseSeriesInfo(r.title);
+    if (meta.tv) return Boolean(info) && info.season === 1 && info.episode === 1 && names.indexOf(movieBase(info.baseTitle)) !== -1;
+    if (info) return false;
+    var t = ' ' + normalizeSeriesBase(r.title) + ' ';
+    var named = names.some(function (n) {
+      var i = t.indexOf(' ' + n + ' ');
+      return i !== -1 && !/^([2-9]|ii|iii|iv|часть)$/.test(t.slice(i + n.length + 2).split(' ')[0]);
+    });
+    var years = (String(r.title).match(/(19|20)\d\d/g) || []).filter(function (y) { return names.join(' ').indexOf(y) === -1; });
+    if (!named || (years.length && meta.year && !years.some(function (y) { return Math.abs(y - meta.year) <= 1; }))) return false;
+    return runtime ? Math.abs((r.duration || 0) - runtime) / runtime < 0.12 : r.duration > 3600;
+  }
+  function openCatalog(meta) {
+    var c = state.card = { video: null, meta: meta, index: 0, desc: meta.desc, art: meta.art, rating: meta.rating, status: 'Ищу на RuTube...', versions: [] };
+    state.focusZone = 'card';
+    state.captions = [];
+    renderCard();
+    tmdb((meta.tv ? '/tv/' : '/movie/') + meta.id).then(function (d) {
+      var runtime = d && d.runtime ? d.runtime * 60 : 0;
+      var queries = meta.tv ? [meta.title + ' 1 сезон 1 серия', meta.title + ' сезон 1'] : [meta.title + ' ' + meta.year, meta.title + ' фильм', meta.title];
+      return Promise.all(queries.map(function (q) {
+        return safeFetchJson('https://rutube.ru/api/search/video/?query=' + encodeURIComponent(q) + '&page=1&limit=50');
+      })).then(function (res) {
+        if (state.card !== c) return;
+        var seen = {};
+        res.forEach(function (x) {
+          ((x && x.results) || []).forEach(function (r) {
+            if (seen[r.id] || !matchesMeta(r, meta, runtime)) return;
+            seen[r.id] = true;
+            c.versions.push({ dub: detectDub(r), video: serializeVideo(r) });
+          });
+        });
+        if (!c.versions.length) { c.status = 'На RuTube подходящего видео не нашлось'; renderCard(); return; }
+        var pref = readPref('tr_dub');
+        var best = c.versions.filter(function (x) { return x.dub === pref; })[0] || c.versions[0];
+        setCardVideo(c, best.video);
+      });
+    });
+  }
+  function setCardVideo(c, video) {
+    video._dubOk = true;
+    c.video = video;
+    c.index = 0;
+    state.captions = [];
+    renderCard();
+    safeFetchJson('https://rutube.ru/api/play/options/' + video.id + '/?no_404=true&referer=https://rutube.ru').then(function (d) {
+      if (state.card !== c || c.video !== video) return;
+      state.captions = captionsOf(d);
+      renderCard();
+    });
+  }
+  function searchManually(title) {
+    closeCard();
+    hideHome();
+    state.searchQuery = title;
+    state.kbCollapsed = true;
+    loadCategory('search', 1, true);
+    state.focusZone = 'grid';
+    renderSidebar();
+  }
+
+  function openCard(video) {
+    var c = state.card = { video: video, index: 0, desc: '', art: video.thumbnail_url, rating: '' };
+    state.focusZone = 'card';
+    state.captions = [];
+    renderCard();
+    safeFetchJson('https://rutube.ru/api/video/' + video.id + '/').then(function (d) {
+      if (state.card !== c || !d || !d.description || c.desc) return;
+      c.desc = d.description;
+      renderCard();
+    });
+    safeFetchJson('https://rutube.ru/api/play/options/' + video.id + '/?no_404=true&referer=https://rutube.ru').then(function (d) {
+      if (state.card !== c) return;
+      state.captions = captionsOf(d);
+      renderCard();
+    });
+    if (!TMDB_KEY) return;
+    var info = parseSeriesInfo(video.title);
+    var q = info ? info.baseTitle : movieBase(video.title);
+    fetch('https://api.themoviedb.org/3/search/multi?language=ru-RU&api_key=' + TMDB_KEY + '&query=' + encodeURIComponent(q))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var hit = ((d && d.results) || []).filter(function (r) { return r.poster_path; })[0];
+        if (state.card !== c || !hit) return;
+        c.art = 'https://image.tmdb.org/t/p/w500' + hit.poster_path;
+        c.desc = hit.overview || c.desc;
+        c.rating = hit.vote_average ? '★ ' + hit.vote_average.toFixed(1) + ' TMDB' : '';
+        renderCard();
+      }).catch(function () {});
+  }
+  function closeCard() {
+    var box = document.getElementById('tr-card');
+    if (box) box.style.display = 'none';
+    state.card = null;
+    state.focusZone = state.homeOpen ? 'home' : 'grid';
+    if (state.homeOpen) renderHome();
+  }
+  function cardButtons() {
+    var c = state.card, v = c.video;
+    if (!v) return (c.status.indexOf('Ищу') === 0 ? [] : [['🔍 Поискать вручную', function () { searchManually(c.meta.title); }]]).concat([['Назад', closeCard]]);
+    var saved = getSavedPosition(v.id);
+    function play() { closeCard(); playVideo(v); }
+    var sub = (state.captions || []).filter(function (x) { return x.code === readPref('tr_sub'); })[0];
+    var list = [[saved ? '▶ Продолжить с ' + formatDuration(saved.pos) : '▶ Смотреть', play]];
+    if (saved) list.push(['С начала', function () { delete state.positions[v.id]; play(); }]);
+    list.push(['🎙 ' + detectDub(v), openVoiceMenu]);
+    list.push(['💬 ' + (sub ? (sub.langTitle || sub.code) : 'Субтитры: выкл'), openSubMenu]);
+    if (parseSeriesInfo(v.title) || v.tv_show) list.push(['📋 Все серии', function () { closeCard(); hideHome(); openSeriesInGrid(v); }]);
+    list.push([isSeriesFavorite(v) ? '★ В избранном' : '☆ В избранное', function () { toggleFavorite(v); renderCard(); }]);
+    if (v.author) list.push(['👤 Канал', function () { closeCard(); hideHome(); openAuthorChannel(v); }]);
+    return list;
+  }
+  function renderCard() {
+    var c = state.card, box = document.getElementById('tr-card');
+    if (!c) return;
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'tr-card';
+      box.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:999000;background:#0b1220;color:#fff';
+      document.getElementById('tr-root').appendChild(box);
+    }
+    box.style.display = 'block';
+    var v = c.video || {}, m = c.meta, art = escHtml(c.art || '');
+    var facts = [c.rating, v.duration ? formatDuration(v.duration) : '',
+      v.pg_rating && v.pg_rating.age != null ? v.pg_rating.age + '+' : '', (v.author && v.author.name) || ''];
+    box.innerHTML =
+      '<img src="' + art + '" style="position:absolute;width:100%;height:100%;object-fit:cover;opacity:.14">' +
+      '<div style="position:relative;display:flex;align-items:flex-start;padding:4rem">' +
+      '<img src="' + art + '" style="width:26rem;max-height:34rem;object-fit:contain;margin-right:3rem">' +
+      '<div style="flex:1;min-width:0"><div style="font-size:2.4rem;font-weight:700;line-height:1.2">' + escHtml(m ? m.title + (m.year ? ' (' + m.year + ')' : '') : v.title) + '</div>' +
+      '<div style="margin:1rem 0;color:#93c5fd;font-size:1.2rem">' + facts.filter(Boolean).map(function (f) {
+        return '<span style="margin-right:1.6rem">' + escHtml(f) + '</span>';
+      }).join('') + '</div>' +
+      '<div id="tr-card-desc" style="max-height:16rem;overflow:hidden;white-space:pre-line;font-size:1.25rem;line-height:1.5">' + escHtml(c.desc) + '</div><div style="margin-top:1rem;opacity:.6">' + escHtml(m ? (c.video ? 'RuTube: ' + v.title : c.status) : '') + '</div></div></div>' +
+      '<div style="position:absolute;left:4rem;right:4rem;bottom:3rem;display:flex;flex-wrap:wrap">' + cardButtons().map(function (b, i) {
+        return '<div style="margin:.5rem 1rem 0 0;padding:.9rem 1.5rem;border-radius:.6rem;font-size:1.3rem;background:' +
+          (i === c.index ? '#0284c7' : '#1e293b') + '">' + escHtml(b[0]) + '</div>';
+      }).join('') + '</div>';
+  }
+  function handleCardKey(code) {
+    var list = cardButtons(), n = list.length;
+    if (code === 37 || code === 39) {
+      state.card.index = (state.card.index + (code === 39 ? 1 : n - 1)) % n;
+      renderCard();
+    } else if (code === 38 || code === 40) {
+      var d = document.getElementById('tr-card-desc');
+      if (d) d.scrollTop += code === 40 ? 80 : -80;
+    } else if (code === 13) {
+      list[Math.min(state.card.index, n - 1)][1]();
+    } else if (code === 10009 || code === 27 || code === 8) {
+      closeCard();
+      if (!state.homeOpen) renderGrid();
+    }
+  }
+
+  function readPref(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+  function writePref(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+  function parseSubs(text) {
+    var cues = [];
+    String(text).replace(/\r/g, '').split(/\n\n+/).forEach(function (block) {
+      var lines = block.split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        var m = lines[i].match(/(?:(\d+):)?(\d\d):(\d\d)[,.](\d+)\s*-->\s*(?:(\d+):)?(\d\d):(\d\d)[,.](\d+)/);
+        if (!m) continue;
+        var t = function (o) { return (+m[o] || 0) * 3600 + (+m[o + 1]) * 60 + (+m[o + 2]) + (+('0.' + m[o + 3])); };
+        var body = lines.slice(i + 1).join('\n').replace(/<[^>]*>|\{\\[^}]*\}/g, '').trim();
+        if (body) cues.push({ a: t(1), b: t(5), text: body });
+        break;
+      }
+    });
+    return cues;
+  }
+  function paintSub() {
+    var v = document.getElementById('tr-video'), box = document.getElementById('tr-subs');
+    if (!box) return;
+    var t = v.currentTime, txt = '';
+    for (var i = 0; i < state.cues.length; i++) {
+      if (state.cues[i].a <= t && t < state.cues[i].b) { txt = state.cues[i].text; break; }
+    }
+    box.firstChild.textContent = txt;
+    box.style.display = txt ? 'block' : 'none';
+  }
+  function selectCaption(c) {
+    var req = state.subReq = (state.subReq || 0) + 1;
+    state.cues = [];
+    state.subCode = c ? c.code : '';
+    var box = document.getElementById('tr-subs');
+    if (box) box.style.display = 'none';
+    if (!c) return;
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'tr-subs';
+      box.style.cssText = 'position:fixed;left:8%;right:8%;bottom:9rem;text-align:center;z-index:10;pointer-events:none;display:none';
+      box.innerHTML = '<span style="white-space:pre-line;font-size:2rem;color:#fff;background:rgba(0,0,0,.65);padding:.2rem .8rem"></span>';
+      document.getElementById('tr-player-wrap').appendChild(box);
+      document.getElementById('tr-video').addEventListener('timeupdate', paintSub);
+    }
+    fetch(c.file).then(function (r) {
+      if (!r.ok) throw new Error(r.status);
+      return r.text();
+    }).then(function (text) {
+      if (req === state.subReq) state.cues = parseSubs(text);
+    }).catch(function () {
+      if (req === state.subReq) showToast('Не удалось загрузить субтитры');
+    });
+  }
+  function captionsOf(data) {
+    return ((data && data.captions) || []).filter(function (c) { return c && c.file; });
+  }
+  function setupCaptions(data) {
+    state.captions = captionsOf(data);
+    var pref = readPref('tr_sub');
+    selectCaption(state.captions.filter(function (c) { return c.code === pref; })[0] || null);
+  }
+  function openSubMenu() {
+    if (!state.captions || !state.captions.length) { showToast('У этого видео нет субтитров на Rutube'); return; }
+    var items = [{ label: (state.subCode ? '' : '✓ ') + 'Выключены', run: function () { writePref('tr_sub', ''); if (state.focusZone === 'card') renderCard(); else selectCaption(null); } }];
+    state.captions.forEach(function (c) {
+      items.push({
+        label: (state.subCode === c.code ? '✓ ' : '') + (c.langTitle || c.code),
+        run: function () { writePref('tr_sub', c.code); if (state.focusZone === 'card') renderCard(); else selectCaption(c); }
+      });
+    });
+    openPick('💬 Субтитры', items);
+  }
+
   function dispatchKey(code) {
     var isBack = (code === 10009 || code === 27 || code === 8);
     if (isBack) {
@@ -3231,6 +3741,10 @@
       if (now - state.lastBackTs < 200) return;
       state.lastBackTs = now;
     }
+
+    if (state.focusZone === 'pickMenu') { handlePickKey(code); return; }
+    if (state.focusZone === 'card') { handleCardKey(code); return; }
+    if (state.focusZone === 'home') { handleHomeKey(code); return; }
 
     if (state.activeCategory === 'search' && state.focusZone !== 'player' && state.focusZone !== 'exitModal' && state.focusZone !== 'epDrawer' && state.focusZone !== 'cardMenu') {
       var digit = getDigitFromKeyCode(code);
@@ -3304,9 +3818,14 @@
     }
   });
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', buildUI);
-  } else {
+  function start() {
     buildUI();
+    if (TMDB_KEY) openHome();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
   }
 })();
