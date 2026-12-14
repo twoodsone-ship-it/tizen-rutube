@@ -1,7 +1,7 @@
 {
   "name": "tizen-rutube",
   "appName": "TizenRuTube",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "RuTube без рекламы для Samsung Smart TV (TizenBrew)",
   "packageType": "mods",
   "websiteURL": "https://rutube.ru/robots.txt",

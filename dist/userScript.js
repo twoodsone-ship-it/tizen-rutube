@@ -3285,14 +3285,16 @@
     if (!box) {
       box = document.createElement('div');
       box.id = 'tr-pick';
-      box.style.cssText = 'position:fixed;top:0;right:0;bottom:0;width:36rem;overflow-y:auto;padding:1.6rem;background:rgba(11,15,25,.96);color:#fff;z-index:1000000;font-size:1.2rem';
+      box.style.cssText = 'position:fixed;top:0;right:0;bottom:0;width:38rem;overflow-y:auto;padding:2rem 1.8rem;background:rgba(9,13,22,.97);border-left:1px solid rgba(148,163,184,.2);box-shadow:-1rem 0 3rem rgba(0,0,0,.6);color:#f8fafc;z-index:1000000;font-size:1.2rem';
       document.getElementById('tr-root').appendChild(box);
     }
     box.style.display = 'block';
-    box.innerHTML = '<div style="font-size:1.5rem;margin-bottom:1rem">' + escHtml(state.pick.title) + '</div>' +
+    box.innerHTML = '<div style="font-size:1.6rem;font-weight:700;margin-bottom:1.2rem;padding-bottom:.8rem;border-bottom:1px solid rgba(148,163,184,.18)">' + escHtml(state.pick.title) + '</div>' +
       state.pick.items.map(function (it, i) {
-        return '<div style="padding:.8rem;border-radius:.5rem;' + (i === state.pick.index ? 'background:#0369a1' : '') + '">' +
-          escHtml(it.label) + '<div style="opacity:.65;font-size:.9rem">' + escHtml(it.sub || '') + '</div></div>';
+        var on = i === state.pick.index;
+        return '<div style="padding:.85rem 1rem;margin-bottom:.45rem;border-radius:.6rem;border-left:.3rem solid ' + (on ? '#38bdf8' : 'transparent') + ';background:' + (on ? 'rgba(2,132,199,.35)' : 'rgba(30,41,59,.45)') + '">' +
+          '<div style="font-weight:' + (on ? '700' : '500') + ';color:' + (on ? '#fff' : '#e2e8f0') + '">' + escHtml(it.label) + '</div>' +
+          (it.sub ? '<div style="opacity:.7;font-size:.95rem;margin-top:.2rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escHtml(it.sub) + '</div>' : '') + '</div>';
       }).join('');
     var el = box.children[state.pick.index + 1];
     if (el) ensureVisible(box, el);
@@ -3420,8 +3422,11 @@
     return {
       id: r.id, tv: !r.title, title: r.title || r.name, orig: r.original_title || r.original_name,
       year: String(r.release_date || r.first_air_date || '').slice(0, 4),
-      art: 'https://image.tmdb.org/t/p/w342' + r.poster_path, desc: r.overview || '',
-      rating: r.vote_average ? '★ ' + r.vote_average.toFixed(1) + ' TMDB' : ''
+      art: 'https://image.tmdb.org/t/p/w342' + r.poster_path,
+      backdrop: r.backdrop_path ? 'https://image.tmdb.org/t/p/w1280' + r.backdrop_path : '',
+      desc: r.overview || '',
+      rating: r.vote_average ? '★ ' + r.vote_average.toFixed(1) : '',
+      score: r.vote_average || 0
     };
   }
   function openHome() {
@@ -3459,29 +3464,72 @@
     if (!box) {
       box = document.createElement('div');
       box.id = 'tr-home';
-      box.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:998000;background:#0b1220;color:#fff;overflow:hidden;padding:2rem 3rem';
+      box.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:998000;background:#090d16;color:#f8fafc;overflow:hidden;display:flex;flex-direction:column';
       document.getElementById('tr-root').appendChild(box);
     }
-    box.style.display = 'block';
+    box.style.display = 'flex';
     var h = state.home, rows = homeRows();
     h.row = Math.max(0, Math.min(h.row, rows.length - 1));
     var msg = '';
     if (!TMDB_KEY) msg = 'Для каталога впишите ключ themoviedb.org в TMDB_KEY. Обычный RuTube открывается кнопкой «Назад».';
-    else if (h.pending) msg = 'Загружаю каталог...';
-    else if (!h.shelves.some(function (x) { return x.items.length; })) msg = 'Каталог не загрузился. Проверьте TMDB_KEY и интернет, затем откройте раздел заново.';
-    box.innerHTML = '<div style="font-size:2rem;font-weight:700">🍿 Кинотеатр<span style="font-size:1.1rem;font-weight:400;opacity:.6;margin-left:2rem">«Назад»: обычный RuTube</span></div>' +
-      '<div style="margin-top:.6rem;font-size:1.2rem">' + msg + '</div>' +
-      rows.slice(h.row, h.row + 2).map(function (row, ri) {
-        var col = Math.min(h.cols[row.name] || 0, row.items.length - 1), from = Math.max(0, col - 2);
-        return '<div style="margin-top:1.2rem;font-size:1.5rem">' + row.name + '</div><div style="display:flex;margin-top:.6rem">' +
-          row.items.slice(from, from + 8).map(function (it, i) {
-            var on = ri === 0 && from + i === col;
-            return '<div style="width:11rem;flex-shrink:0;margin-right:1.2rem">' +
-              '<img src="' + escHtml(it.art || '') + '" style="width:11rem;height:15.5rem;object-fit:cover;border-radius:.6rem;border:.3rem solid ' + (on ? '#38bdf8' : 'transparent') + '">' +
-              '<div style="font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:' + (on ? 1 : 0.6) + '">' + escHtml(it.title) + '</div></div>';
-          }).join('') + '</div>';
-      }).join('') +
-      '<div style="position:absolute;right:2rem;bottom:.6rem;font-size:.8rem;opacity:.4">This product uses the TMDB API but is not endorsed or certified by TMDB.</div>';
+    else if (h.pending && !rows.length) msg = 'Загружаю каталог...';
+    else if (!h.pending && !h.shelves.some(function (x) { return x.items.length; })) msg = 'Каталог не загрузился. Проверьте TMDB_KEY и интернет, затем откройте раздел заново.';
+
+    var curRow = rows[h.row];
+    var curCol = curRow ? Math.min(h.cols[curRow.name] || 0, curRow.items.length - 1) : 0;
+    var hero = curRow ? curRow.items[curCol] : null;
+    var heroBg = hero ? (hero.backdrop || hero.art || '') : '';
+    var heroMeta = [];
+    if (hero) {
+      if (hero.rating) heroMeta.push('<span style="background:' + (hero.score >= 7 ? '#16a34a' : '#ca8a04') + ';color:#fff;padding:.2rem .65rem;border-radius:.4rem;font-weight:700">' + escHtml(hero.rating) + '</span>');
+      if (hero.year) heroMeta.push('<span>' + escHtml(hero.year) + '</span>');
+      if (hero.video) heroMeta.push('<span style="background:rgba(56,189,248,.18);color:#7dd3fc;padding:.2rem .65rem;border-radius:.4rem">Продолжить просмотр</span>');
+      else heroMeta.push('<span style="opacity:.75">' + (hero.tv ? 'Сериал' : 'Фильм') + '</span>');
+    }
+
+    var shelvesHtml = rows.slice(h.row, h.row + 2).map(function (row, ri) {
+      var col = Math.min(h.cols[row.name] || 0, row.items.length - 1), from = Math.max(0, col - 2);
+      return '<div style="margin-bottom:1.4rem">' +
+        '<div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:.65rem">' +
+        '<div style="font-size:1.45rem;font-weight:700;color:' + (ri === 0 ? '#fff' : '#94a3b8') + '">' + escHtml(row.name) + '</div>' +
+        '<div style="font-size:1rem;color:#64748b">' + (col + 1) + ' / ' + row.items.length + '</div></div>' +
+        '<div style="display:flex;align-items:flex-start">' +
+        row.items.slice(from, from + 8).map(function (it, i) {
+          var on = ri === 0 && from + i === col;
+          var isContinue = Boolean(it.video);
+          var w = isContinue ? '19rem' : '11.4rem';
+          var imgH = isContinue ? '11rem' : '16.5rem';
+          return '<div style="width:' + w + ';flex-shrink:0;margin-right:1.35rem;transition:transform .15s;transform:' + (on ? 'scale(1.06)' : 'scale(1)') + ';opacity:' + (on ? 1 : 0.72) + '">' +
+            '<div style="position:relative;width:' + w + ';height:' + imgH + ';border-radius:.75rem;overflow:hidden;background:#111827;border:.24rem solid ' + (on ? '#38bdf8' : 'rgba(148,163,184,.18)') + ';box-shadow:' + (on ? '0 0 1.5rem rgba(56,189,248,.45)' : '0 .4rem 1rem rgba(0,0,0,.35)') + '">' +
+            '<img src="' + escHtml(it.art || '') + '" style="width:100%;height:100%;object-fit:cover;display:block">' +
+            (it.rating ? '<div style="position:absolute;top:.45rem;left:.45rem;background:rgba(9,13,22,.82);color:#facc15;font-size:.85rem;font-weight:700;padding:.15rem .45rem;border-radius:.35rem">' + escHtml(it.rating) + '</div>' : '') +
+            (it.year ? '<div style="position:absolute;top:.45rem;right:.45rem;background:rgba(9,13,22,.82);color:#cbd5e1;font-size:.82rem;padding:.15rem .45rem;border-radius:.35rem">' + escHtml(it.year) + '</div>' : '') +
+            '</div>' +
+            '<div style="margin-top:.5rem;font-size:1.05rem;font-weight:' + (on ? '700' : '500') + ';color:' + (on ? '#fff' : '#cbd5e1') + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escHtml(it.title) + '</div>' +
+            '</div>';
+        }).join('') + '</div></div>';
+    }).join('');
+
+    box.innerHTML =
+      (heroBg ? '<img src="' + escHtml(heroBg) + '" style="position:absolute;top:0;right:0;width:72%;height:62%;object-fit:cover;opacity:.38;pointer-events:none">' : '') +
+      '<div style="position:absolute;inset:0;background:linear-gradient(90deg,#090d16 28%,rgba(9,13,22,.82) 58%,rgba(9,13,22,.35) 100%),linear-gradient(0deg,#090d16 42%,rgba(9,13,22,.25) 100%);pointer-events:none"></div>' +
+      '<div style="position:relative;z-index:2;display:flex;flex-direction:column;height:100%;padding:2rem 3.2rem 1.4rem">' +
+      '  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1.2rem">' +
+      '    <div style="display:flex;align-items:center"><span style="font-size:1.9rem;font-weight:800;letter-spacing:-.02em">🍿 Кинотеатр</span><span style="margin-left:1rem;font-size:.95rem;padding:.2rem .7rem;border-radius:999px;background:rgba(56,189,248,.16);color:#7dd3fc">TMDB × RuTube</span></div>' +
+      '    <div style="font-size:1rem;color:#94a3b8">' + (h.pending ? '⏳ Обновляю полки...' : 'Назад — обычный RuTube') + '</div>' +
+      '  </div>' +
+      '  <div style="min-height:13rem;max-width:56rem;margin-bottom:1.4rem;display:flex;flex-direction:column;justify-content:center">' +
+      (msg ? '<div style="font-size:1.35rem;color:#fbbf24">' + escHtml(msg) + '</div>' :
+        (hero ? '<div style="font-size:2.5rem;font-weight:800;line-height:1.15;color:#fff;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">' + escHtml(hero.title) + '</div>' +
+          '<div style="display:flex;align-items:center;gap:.9rem;margin:.7rem 0;font-size:1.08rem;color:#cbd5e1">' + heroMeta.join('') + '</div>' +
+          (hero.desc ? '<div style="font-size:1.15rem;line-height:1.45;color:#cbd5e1;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden">' + escHtml(hero.desc) + '</div>' : '') : '')) +
+      '  </div>' +
+      '  <div style="flex:1;overflow:hidden">' + shelvesHtml + '</div>' +
+      '  <div style="display:flex;justify-content:space-between;align-items:center;padding-top:.7rem;border-top:1px solid rgba(148,163,184,.14);font-size:.95rem;color:#94a3b8">' +
+      '    <span>OK: Открыть • ◀▶▲▼: Выбор фильма • Назад: Обычный RuTube</span>' +
+      '    <span style="opacity:.6">This product uses the TMDB API but is not endorsed or certified by TMDB.</span>' +
+      '  </div>' +
+      '</div>';
   }
   function handleHomeKey(code) {
     var h = state.home, rows = homeRows(), row = rows[h.row];
@@ -3625,25 +3673,38 @@
     if (!box) {
       box = document.createElement('div');
       box.id = 'tr-card';
-      box.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:999000;background:#0b1220;color:#fff';
+      box.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:999000;background:#090d16;color:#f8fafc;overflow:hidden';
       document.getElementById('tr-root').appendChild(box);
     }
     box.style.display = 'block';
-    var v = c.video || {}, m = c.meta, art = escHtml(c.art || '');
+    var v = c.video || {}, m = c.meta, art = escHtml(c.art || ''), bg = escHtml((m && m.backdrop) || c.art || '');
     var facts = [c.rating, v.duration ? formatDuration(v.duration) : '',
       v.pg_rating && v.pg_rating.age != null ? v.pg_rating.age + '+' : '', (v.author && v.author.name) || ''];
+    var statusBadge = '';
+    if (m) {
+      if (c.video) statusBadge = '<div style="display:inline-block;margin-top:1.1rem;padding:.45rem .9rem;border-radius:.5rem;background:rgba(22,163,74,.2);border:1px solid rgba(34,197,94,.4);color:#86efac;font-size:1.05rem">✓ RuTube: ' + escHtml(v.title) + '</div>';
+      else if (c.status.indexOf('Ищу') === 0) statusBadge = '<div style="display:inline-block;margin-top:1.1rem;padding:.45rem .9rem;border-radius:.5rem;background:rgba(56,189,248,.16);border:1px solid rgba(56,189,248,.35);color:#7dd3fc;font-size:1.05rem">⏳ ' + escHtml(c.status) + '</div>';
+      else statusBadge = '<div style="display:inline-block;margin-top:1.1rem;padding:.45rem .9rem;border-radius:.5rem;background:rgba(245,158,11,.16);border:1px solid rgba(245,158,11,.35);color:#fcd34d;font-size:1.05rem">⚠ ' + escHtml(c.status) + '</div>';
+    }
+    var btns = cardButtons();
+    c.index = Math.max(0, Math.min(c.index, btns.length - 1));
     box.innerHTML =
-      '<img src="' + art + '" style="position:absolute;width:100%;height:100%;object-fit:cover;opacity:.14">' +
-      '<div style="position:relative;display:flex;align-items:flex-start;padding:4rem">' +
-      '<img src="' + art + '" style="width:26rem;max-height:34rem;object-fit:contain;margin-right:3rem">' +
-      '<div style="flex:1;min-width:0"><div style="font-size:2.4rem;font-weight:700;line-height:1.2">' + escHtml(m ? m.title + (m.year ? ' (' + m.year + ')' : '') : v.title) + '</div>' +
-      '<div style="margin:1rem 0;color:#93c5fd;font-size:1.2rem">' + facts.filter(Boolean).map(function (f) {
-        return '<span style="margin-right:1.6rem">' + escHtml(f) + '</span>';
+      (bg ? '<img src="' + bg + '" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.28">' : '') +
+      '<div style="position:absolute;inset:0;background:linear-gradient(90deg,#090d16 25%,rgba(9,13,22,.88) 65%,rgba(9,13,22,.7) 100%),linear-gradient(0deg,#090d16 15%,transparent 60%)"></div>' +
+      '<div style="position:relative;z-index:2;display:flex;align-items:flex-start;padding:3.8rem 4rem">' +
+      '<img src="' + art + '" style="width:23rem;height:33rem;object-fit:cover;border-radius:1rem;margin-right:3.2rem;border:1px solid rgba(148,163,184,.25);box-shadow:0 1.2rem 3rem rgba(0,0,0,.65);background:#111827">' +
+      '<div style="flex:1;min-width:0">' +
+      '<div style="font-size:2.6rem;font-weight:800;line-height:1.18;color:#fff">' + escHtml(m ? m.title + (m.year ? ' (' + m.year + ')' : '') : v.title) + '</div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:.8rem;margin:1rem 0;font-size:1.1rem">' + facts.filter(Boolean).map(function (f) {
+        return '<span style="padding:.25rem .75rem;border-radius:.45rem;background:rgba(30,41,59,.85);border:1px solid rgba(148,163,184,.2);color:#93c5fd">' + escHtml(f) + '</span>';
       }).join('') + '</div>' +
-      '<div id="tr-card-desc" style="max-height:16rem;overflow:hidden;white-space:pre-line;font-size:1.25rem;line-height:1.5">' + escHtml(c.desc) + '</div><div style="margin-top:1rem;opacity:.6">' + escHtml(m ? (c.video ? 'RuTube: ' + v.title : c.status) : '') + '</div></div></div>' +
-      '<div style="position:absolute;left:4rem;right:4rem;bottom:3rem;display:flex;flex-wrap:wrap">' + cardButtons().map(function (b, i) {
-        return '<div style="margin:.5rem 1rem 0 0;padding:.9rem 1.5rem;border-radius:.6rem;font-size:1.3rem;background:' +
-          (i === c.index ? '#0284c7' : '#1e293b') + '">' + escHtml(b[0]) + '</div>';
+      '<div id="tr-card-desc" style="max-height:16.5rem;overflow:hidden;white-space:pre-line;font-size:1.25rem;line-height:1.55;color:#cbd5e1">' + escHtml(c.desc) + '</div>' +
+      statusBadge +
+      '</div></div>' +
+      '<div style="position:absolute;z-index:2;left:4rem;right:4rem;bottom:2.8rem;display:flex;flex-wrap:wrap;align-items:center">' + btns.map(function (b, i) {
+        var on = i === c.index;
+        return '<div style="margin:.5rem 1rem 0 0;padding:.9rem 1.6rem;border-radius:.65rem;font-size:1.25rem;font-weight:' + (on ? '700' : '500') + ';background:' +
+          (on ? '#0284c7' : 'rgba(30,41,59,.9)') + ';border:2px solid ' + (on ? '#38bdf8' : 'rgba(148,163,184,.2)') + ';box-shadow:' + (on ? '0 0 1.2rem rgba(56,189,248,.45)' : 'none') + ';transform:' + (on ? 'scale(1.04)' : 'scale(1)') + '">' + escHtml(b[0]) + '</div>';
       }).join('') + '</div>';
   }
   function handleCardKey(code) {
