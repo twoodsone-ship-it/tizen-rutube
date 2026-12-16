@@ -1,7 +1,7 @@
 {
   "name": "tizen-rutube",
   "appName": "TizenRuTube",
-  "version": "3.1.0",
+  "version": "3.5.0",
   "description": "RuTube без рекламы для Samsung Smart TV (TizenBrew)",
   "packageType": "mods",
   "websiteURL": "https://rutube.ru/robots.txt",
@@ -18,7 +18,33 @@
     "ColorF0Red",
     "ColorF1Green",
     "ColorF2Yellow",
-    "ColorF3Blue"
+    "ColorF3Blue",
+    "ChannelUp",
+    "ChannelDown",
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9"
   ],
-  "license": "MIT"
+  "scripts": {
+    "start": "node scripts/dev-server.js",
+    "build": "node scripts/build.js",
+    "lint": "eslint dist/userScript.dev.js -c eslint.config.js",
+    "test": "node --test tests/unit.test.js",
+    "verify": "npm run build && npm run lint && npm test"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "acorn": "^8.19.2",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.0",
+    "jsdom": "^31.3.0",
+    "terser": "^5.51.4"
+  }
 }
