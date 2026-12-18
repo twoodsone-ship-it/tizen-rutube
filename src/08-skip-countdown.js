@@ -34,6 +34,7 @@ function setSkip(patch) {
   }
   writePrefTrimmedMap('tr_skip', m, 100);
   state.skip = cfg;
+  hideOpPrompt();
   renderOsdActions();
   showToast(patch ? 'Запомнил для всего сезона' : 'Метки сброшены');
 }
@@ -57,6 +58,29 @@ function openSkipMenu() {
   ]);
 }
 
+function showOpPrompt(opEnd) {
+  if (state.cd) { hideOpPrompt(); return; }
+  if (state.opPrompt) {
+    state.opPrompt.opEnd = opEnd;
+    return;
+  }
+  var root = document.getElementById('tr-root');
+  if (!root) return;
+  var box = document.createElement('div');
+  box.id = 'tr-op-prompt';
+  box.style.cssText = 'position:fixed;right:3rem;bottom:7rem;padding:.95rem 1.5rem;border-radius:.8rem;background:rgba(9,13,22,.92);border:2px solid #38bdf8;color:#fff;font-size:1.35rem;font-weight:700;z-index:1000000;box-shadow:0 .4rem 1.6rem rgba(0,0,0,.55)';
+  box.textContent = '⏭ Пропустить опенинг · OK — да · Назад — скрыть';
+  root.appendChild(box);
+  state.opPrompt = { box: box, opEnd: opEnd };
+}
+
+function hideOpPrompt() {
+  var pr = state.opPrompt;
+  if (!pr) return;
+  state.opPrompt = null;
+  if (pr.box && pr.box.parentNode) pr.box.parentNode.removeChild(pr.box);
+}
+
 function autoSkip(v) {
   var prev = state.lastT;
   var t = v.currentTime;
@@ -65,14 +89,23 @@ function autoSkip(v) {
   var cur = state.currentVideo;
   if (!cfg || !cur || state.loadedId !== cur.id) return;
 
-  if (cfg.opEnd && !state.opDone) {
+  var skipMode = getAppSettings().skipIntroMode || 'prompt';
+  if (cfg.opEnd && !state.opDone && skipMode !== 'off') {
     var from = (typeof cfg.opStart === 'number' && cfg.opStart < cfg.opEnd) ? cfg.opStart : Math.max(0, cfg.opEnd - 90);
     if (t >= from && t < cfg.opEnd - 2 && cfg.opEnd < v.duration - 1) {
-      state.opDone = true;
-      v.currentTime = cfg.opEnd;
-      showToast('Опенинг пропущен');
-      return;
+      if (skipMode === 'auto') {
+        hideOpPrompt();
+        state.opDone = true;
+        v.currentTime = cfg.opEnd;
+        showToast('Опенинг пропущен');
+        return;
+      }
+      showOpPrompt(cfg.opEnd);
+    } else {
+      hideOpPrompt();
     }
+  } else {
+    hideOpPrompt();
   }
 
   var isCineSeries = Boolean(state.cineCtx && state.cineCtx.meta && state.cineCtx.meta.tv && state.cineCtx.videoId === cur.id);
@@ -129,9 +162,9 @@ function autoDetectSkip(video, dur) {
     if (i && i.end_ms) {
       var st = (i.start_ms || 0) / 1000;
       var en = i.end_ms / 1000;
-      if (en > st && (en - st) <= 210 && en < dur * 0.55) {
+      if (en > st && (en - st) >= 15 && (en - st) <= 150 && en < dur * 0.45) {
         o.opStart = Math.max(0, st);
-        o.opEnd = en;
+        o.opEnd = Math.max(st + 10, en - 2);
       }
     }
     if (cr && cr.start_ms && cr.start_ms / 1000 > dur * 0.55 && cr.start_ms / 1000 < dur - 5) {
@@ -150,9 +183,9 @@ function autoDetectSkip(video, dur) {
           if (!x || !x.interval) return;
           var st = Math.max(0, x.interval.startTime || 0);
           var en = x.interval.endTime || 0;
-          if (x.skipType === 'op' && en > st && (en - st) <= 210 && en < dur * 0.55) {
+          if (x.skipType === 'op' && en > st && (en - st) >= 15 && (en - st) <= 150 && en < dur * 0.45) {
             r.opStart = st;
-            r.opEnd = en;
+            r.opEnd = Math.max(st + 10, en - 2);
           }
           if (x.skipType === 'ed' && st > dur * 0.55 && st < dur - 5) {
             r.ed = dur - st;
@@ -200,10 +233,10 @@ function autoDetectSkip(video, dur) {
       var tCfg = pair[0] || {};
       var aCfg = pair[1] || {};
       var out = {};
-      if (aCfg.opEnd) { out.opStart = aCfg.opStart || 0; out.opEnd = aCfg.opEnd; }
-      else if (tCfg.opEnd) { out.opStart = tCfg.opStart || 0; out.opEnd = tCfg.opEnd; }
-      if (aCfg.ed) { out.ed = aCfg.ed; }
-      else if (tCfg.ed) { out.ed = tCfg.ed; }
+      if (tCfg.opEnd) { out.opStart = tCfg.opStart || 0; out.opEnd = tCfg.opEnd; }
+      else if (aCfg.opEnd) { out.opStart = aCfg.opStart || 0; out.opEnd = aCfg.opEnd; }
+      if (tCfg.ed) { out.ed = tCfg.ed; }
+      else if (aCfg.ed) { out.ed = aCfg.ed; }
       apply((out.opEnd || out.ed) ? out : null);
     });
   });
@@ -212,6 +245,7 @@ function autoDetectSkip(video, dur) {
 function countdownNext(n) {
   if (state.cd) return;
   closePick();
+  hideOpPrompt();
   if (state.focusZone === 'epDrawer') closeEpDrawer();
   var box = document.createElement('div');
   box.style.cssText = 'position:fixed;right:3rem;bottom:7rem;padding:1rem 1.6rem;border-radius:.8rem;background:rgba(9,13,22,.92);border:1px solid #38bdf8;color:#fff;font-size:1.4rem;z-index:1000000';

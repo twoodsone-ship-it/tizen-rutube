@@ -20,6 +20,7 @@ function playVideo(video, opts) {
   }
   var req = state.playReq = (state.playReq || 0) + 1;
   stopCountdown();
+  hideOpPrompt();
   var fromStart = Boolean(state.fromStart);
   var resumeAt = (opts && opts.resumeAt > 0) ? Number(opts.resumeAt) : 0;
   state.fromStart = false;
@@ -124,6 +125,7 @@ function openPlayer(video, m3u8Url, fromStart, req, resumeAt) {
   state.loadedId = null;
   state.skip = null;
   state.opDone = false;
+  hideOpPrompt();
   state.edDone = false;
   state.autoSkipAskedId = null;
   state.lastT = 0;
@@ -301,6 +303,7 @@ function openPlayer(video, m3u8Url, fromStart, req, resumeAt) {
 
 function closePlayer(silent) {
   stopCountdown();
+  hideOpPrompt();
   clearTimeout(state.osdTimer);
   state.playReq = (state.playReq || 0) + 1;
   state.cinePlayReq = (state.cinePlayReq || 0) + 1;

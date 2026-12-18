@@ -150,6 +150,9 @@ function handlePlayerKey(code) {
       state.osdFocused = false;
       renderOsdActions();
       showOsd();
+    } else if (state.opPrompt) {
+      state.opDone = true;
+      hideOpPrompt();
     } else {
       closePlayer(false);
     }
@@ -234,6 +237,17 @@ function handlePlayerKey(code) {
     return;
   }
   if (code === KEY.OK) {
+    if (state.opPrompt && v) {
+      var targetEnd = state.opPrompt.opEnd;
+      state.opDone = true;
+      hideOpPrompt();
+      if (targetEnd && (!v.duration || targetEnd < v.duration - 1)) {
+        v.currentTime = targetEnd;
+        showToast('Опенинг пропущен');
+        onVideoTimeUpdate();
+      }
+      return;
+    }
     if (v) {
       if (v.paused) safePlay(v);
       else v.pause();
@@ -617,7 +631,11 @@ function handleEpDrawerKey(code) {
       if (!epObj) return;
       state.focusZone = 'player';
       renderEpDrawer(true);
-      playCineEpisode(state.cineCtx.meta, state.drawerSeason || 1, epObj.episode_number, state.availableSeasons, epMax(epsToShow));
+      playCineEpisode(state.cineCtx.meta, state.drawerSeason || 1, epObj.episode_number, state.availableSeasons, epMax(epsToShow), {
+        continuous: Boolean(state.cineCtx.continuous),
+        absEp: epObj.absEp || 0,
+        runtime: epObj.runtime ? epObj.runtime * 60 : 0
+      });
       return;
     }
     if (state.drawerEpisodes && state.drawerEpisodes.length) {

@@ -109,7 +109,7 @@ function makeEnv(t, opts) {
       'safeUrl', 'safeId', 'safeNumId', 'safeTmdbPath', 'isKidsBlocked', 'filterKidsVideos',
       'isNoiseSeriesTitle', 'extractTitleVariants', 'applyAvail', 'matchEpisodeCandidate',
       'searchCineEpisodeHits', 'playCineEpisode', 'advanceCineSeason', 'openTitle', 'renderTitleBody',
-      'runCineSearch', 'handleCineSearchKey', 'handleTitleKey', 'autoDetectSkip', 'autoSkip', 'skipKey', 'onVideoTimeUpdate',
+      'runCineSearch', 'handleCineSearchKey', 'handleTitleKey', 'autoDetectSkip', 'autoSkip', 'skipKey', 'hideOpPrompt', 'onVideoTimeUpdate',
       'getAppSettings', 'setAppPref', 'loadStorage', 'isSeriesFavorite', 'toggleFavorite',
       'syncSeriesProgressInFavorites', 'exportAllSettingsJson', 'clearAppCaches',
       'ensureHomeShelves', 'openCine', 'initCineState', 'renderCine', 'renderGrid',
@@ -156,8 +156,8 @@ function tick(ms) {
   return new Promise(function (resolve) { setTimeout(resolve, ms || 20); });
 }
 
-test('package.json contains digits 0-9 in keys and v3.5.0', function () {
-  assert.equal(PKG.version, '3.5.0');
+test('package.json contains digits 0-9 in keys and v3.5.1', function () {
+  assert.equal(PKG.version, '3.5.1');
   for (let d = 0; d <= 9; d++) {
     assert.ok(PKG.keys.includes(String(d)), 'Missing digit key ' + d);
   }
@@ -732,25 +732,31 @@ test('applyAvail preserves all TMDB episodes when quick scan finds subset', func
   assert.deepEqual(Array.from(page.seasons), [1, 2], 'All seasons preserved');
 });
 
-test('Opening skip retries when HLS duration starts as NaN via ARM+AniSkip and TheIntroDB', async function (t) {
+test('Opening skip retries when HLS duration starts as NaN, prompts by default, supports auto mode and TheIntroDB priority', async function (t) {
   let tidbUrlSeen = '';
+  let bothTidb = false;
   const env = makeEnv(t, {
     storage: { tr_settings: JSON.stringify({ startScreen: 'rutube', autoSkip: true }) },
     fetchHandler: function (url) {
       if (url.includes('arm.haglund.dev/api/v2/themoviedb')) {
         return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve([{ myanimelist: 52991 }, { myanimelist: 59978 }]); } });
       }
-      if (url.includes('api.aniskip.com/v2/skip-times/59978/1')) {
+      if (url.includes('api.aniskip.com/v2/skip-times/59978/')) {
         return Promise.resolve({
           ok: true,
           status: 200,
           json: function () {
-            return Promise.resolve({ results: [{ skipType: 'op', interval: { startTime: 70, endTime: 160 } }] });
+            const st = bothTidb ? 103.38 : 70;
+            const en = bothTidb ? 192.92 : 160;
+            return Promise.resolve({ results: [{ skipType: 'op', interval: { startTime: st, endTime: en } }] });
           }
         });
       }
       if (url.includes('api.theintrodb.org')) {
         tidbUrlSeen = url;
+        if (bothTidb) {
+          return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve({ intro: [{ start_ms: 91654, end_ms: 181494 }] }); } });
+        }
         return Promise.resolve({ ok: false, status: 404, json: function () { return Promise.resolve(null); } });
       }
       return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve({ results: [] }); } });
@@ -771,6 +777,7 @@ test('Opening skip retries when HLS duration starts as NaN via ARM+AniSkip and T
     get: function () { return durVal; }
   });
 
+  // 1. Prompt mode (default): shows #tr-op-prompt without auto-skipping, OK jumps to end-2s (158)
   tr.state.cineCtx = {
     meta: { id: 209867, tv: true, title: 'Фрирен', genre_ids: [16] },
     s: 2,
@@ -789,9 +796,44 @@ test('Opening skip retries when HLS duration starts as NaN via ARM+AniSkip and T
   durVal = 1440;
   tr.onVideoTimeUpdate();
   await tick(40);
-  assert.equal(curT, 160, 'Must auto-skip opening once finite duration arrives and ARM+AniSkip resolve');
-  assert.equal(tr.state.opDone, true);
+  assert.equal(curT, 75, 'Default prompt mode must NOT auto-jump away from opening');
+  assert.ok(env.window.document.getElementById('tr-op-prompt'), 'Must show interactive opening prompt');
   assert.ok(tidbUrlSeen.includes('season=1&episode=29'), 'TheIntroDB should receive virtual season mapped to TMDB season 1 absEp');
+
+  tr.dispatchKey(tr.KEY.OK);
+  assert.equal(curT, 158, 'Pressing OK on prompt seeks to opEnd with -2s safety cushion (160 - 2)');
+  assert.equal(tr.state.opDone, true);
+  assert.equal(env.window.document.getElementById('tr-op-prompt'), null, 'Prompt hides after confirming skip');
+
+  // 2. Pressing Back while prompt is visible dismisses prompt without closing player
+  tr.state.opDone = false;
+  curT = 80;
+  tr.onVideoTimeUpdate();
+  assert.ok(env.window.document.getElementById('tr-op-prompt'));
+  tr.dispatchKey(tr.KEY.BACK);
+  assert.equal(tr.state.opDone, true);
+  assert.equal(env.window.document.getElementById('tr-op-prompt'), null);
+  assert.ok(env.window.document.getElementById('tr-player-wrap').classList.contains('visible'), 'Back dismisses prompt without closing player');
+
+  // 3. Auto mode + TheIntroDB priority over AniSkip when both return valid intervals
+  bothTidb = true;
+  tr.setAppPref('skipIntroMode', 'auto');
+  tr.state.cineCtx = {
+    meta: { id: 209867, tv: true, title: 'Фрирен', genre_ids: [16] },
+    s: 2,
+    e: 2,
+    absEp: 30,
+    seasons: [1, 2],
+    epCount: 10,
+    videoId: 'ep_auto'
+  };
+  tr.state.currentVideo = { id: 'ep_auto', title: 'Фрирен 2 сезон 2 серия' };
+  curT = 95;
+  tr.openPlayer(tr.state.currentVideo, 'https://rutube.ru/s2.m3u8', true, tr.state.playReq);
+  tr.state.onMeta();
+  await tick(40);
+  assert.ok(Math.abs(curT - 179.494) < 0.05, 'Auto mode must jump and prefer TheIntroDB (181.494 - 2) over AniSkip (192.92 - 2)');
+  assert.equal(env.window.document.getElementById('tr-op-prompt'), null);
 });
 
 test('matchesMeta rejects piano/cover compilations and sequel subtitles', function (t) {
@@ -1037,4 +1079,37 @@ test('anime TV series loads related anime franchise movies chip, navigates clean
   tr.handleTitleKey(tr.KEY.LEFT, jjkPage);
   assert.equal(jjkPage.showingMovies, false);
   assert.equal(jjkPage.seasonIdx, 0);
+});
+
+test('Solo Leveling S2E1 rejects S2E13 with embedded season 2 and prioritizes exact S2E1 over absEp 13', async function (t) {
+  const soloMeta = { id: 127532, tv: true, title: 'Solo Leveling: Поднятие уровня в одиночку', orig: '俺だけレベルアップな件', genre_ids: [16] };
+  const ep13S2 = { id: 'solo_s2_e13', title: 'Поднятие уровня в одиночку 2: Восстаньте из тени 13 серия [AniLibria]', duration: 1422 };
+  const ep13Abs = { id: 'solo_abs_13', title: 'Поднятие уровня в одиночку 13 серия', duration: 1422 };
+  const ep1S2 = { id: 'solo_s2_e1', title: 'Поднятие уровня в одиночку 2: Восстаньте из тени 1 серия (аниме-сериал, 2025)', duration: 1420 };
+
+  const env = makeEnv(t, {
+    storage: { tr_settings: JSON.stringify({ startScreen: 'rutube', tmdbKey: 'k123' }) },
+    fetchHandler: function (url) {
+      if (url.includes('rutube.ru/api/search/video')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: function () { return Promise.resolve({ results: [ep13S2, ep13Abs, ep1S2] }); }
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve({ results: [] }); } });
+    }
+  });
+  const tr = env.tr;
+  await tick(30);
+
+  assert.equal(tr.matchEpisodeCandidate(ep13S2, soloMeta, 2, 1, false, { absEp: 13 }), false, 'Strict must reject S2E13 for S2E1');
+  assert.equal(tr.matchEpisodeCandidate(ep13S2, soloMeta, 2, 1, true, { absEp: 13 }), false, 'Soft fallback must reject S2E13 for S2E1');
+  assert.equal(tr.matchEpisodeCandidate(ep13S2, soloMeta, 2, 13, false, { absEp: 25 }), true, 'Must still match S2E13 when playing S2E13');
+  assert.equal(tr.matchEpisodeCandidate(ep13Abs, soloMeta, 2, 1, false, { absEp: 13 }), true, 'Pure absEp 13 without S2 marker stays allowed as Tier 1 fallback');
+
+  const hits = await tr.searchCineEpisodeHits(soloMeta, 2, 1, { absEp: 13 });
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0].id, 'solo_s2_e1', 'Exact S2E1 match must rank before absEp 13 fallback');
+  assert.equal(hits[1].id, 'solo_abs_13');
 });

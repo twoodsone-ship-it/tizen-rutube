@@ -193,6 +193,7 @@ function getDefaultSettings() {
     pinLockUntil: 0,
     hlsAudio: '',
     autoSkip: true,
+    skipIntroMode: 'prompt',
     tmdbCards: true,
     bgNewEps: true
   };
@@ -230,6 +231,9 @@ function sanitizeSettings(rawObj) {
   out.pinLockUntil = Math.max(0, Number(rawObj.pinLockUntil) || 0);
   if (typeof rawObj.hlsAudio === 'string') out.hlsAudio = rawObj.hlsAudio.slice(0, 64);
   if (typeof rawObj.autoSkip === 'boolean') out.autoSkip = rawObj.autoSkip;
+  if (rawObj.skipIntroMode === 'prompt' || rawObj.skipIntroMode === 'auto' || rawObj.skipIntroMode === 'off') {
+    out.skipIntroMode = rawObj.skipIntroMode;
+  }
   if (typeof rawObj.tmdbCards === 'boolean') out.tmdbCards = rawObj.tmdbCards;
   if (typeof rawObj.bgNewEps === 'boolean') out.bgNewEps = rawObj.bgNewEps;
   return out;
@@ -321,7 +325,7 @@ function exportAllSettingsJson() {
     'tr_skip', 'tr_dub', 'tr_dubmap', 'tr_sub',
     'tr_cine_list', 'tr_cine_prog', 'tr_cine_recent', 'tr_settings'
   ];
-  var out = { v: '3.5.0', ts: Date.now(), data: {} };
+  var out = { v: '3.5.1', ts: Date.now(), data: {} };
   for (var i = 0; i < keys.length; i++) {
     var k = keys[i];
     var v = readPref(k);
@@ -816,11 +820,20 @@ function openSettingsMenu(focusIdx) {
       }
     },
     {
-      label: 'Автопропуск заставок: ' + (s.autoSkip ? 'ВКЛ' : 'ВЫКЛ'),
-      sub: 'Отправлять метаданные в TheIntroDB / AniSkip для поиска интро',
+      label: 'Пропуск опенинга: ' + (s.skipIntroMode === 'auto' ? 'Авто' : (s.skipIntroMode === 'off' ? 'Выкл' : 'Кнопка (выбор)')),
+      sub: 'Кнопка на экране (OK — пропустить) / Автоматически / Выключено',
+      run: function () {
+        var nextMode = s.skipIntroMode === 'prompt' ? 'auto' : (s.skipIntroMode === 'auto' ? 'off' : 'prompt');
+        setAppPref('skipIntroMode', nextMode);
+        openSettingsMenu(6);
+      }
+    },
+    {
+      label: 'Поиск заставок (IntroDB/AniSkip): ' + (s.autoSkip ? 'ВКЛ' : 'ВЫКЛ'),
+      sub: 'Запрашивать тайминги опенингов и эндингов в TheIntroDB / AniSkip',
       run: function () {
         setAppPref('autoSkip', !s.autoSkip);
-        openSettingsMenu(6);
+        openSettingsMenu(7);
       }
     },
     {
@@ -828,7 +841,7 @@ function openSettingsMenu(focusIdx) {
       sub: 'Подгружать обложки и рейтинг TMDB в карточке обычного RuTube',
       run: function () {
         setAppPref('tmdbCards', !s.tmdbCards);
-        openSettingsMenu(7);
+        openSettingsMenu(8);
       }
     },
     {
@@ -836,7 +849,7 @@ function openSettingsMenu(focusIdx) {
       sub: 'Проверять новые серии в «Моём списке» на Главной',
       run: function () {
         setAppPref('bgNewEps', !s.bgNewEps);
-        openSettingsMenu(8);
+        openSettingsMenu(9);
       }
     },
     {

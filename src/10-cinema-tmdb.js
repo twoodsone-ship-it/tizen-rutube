@@ -1477,6 +1477,18 @@ function segmentMatchesTarget(seg, n, s) {
   return false;
 }
 
+function hasEmbeddedSeasonNum(segs, normTargets) {
+  return normTargets.some(function (n) {
+    if (!n || n.length < 3) return false;
+    return segs.some(function (seg) {
+      if (seg.indexOf(n + ' ') !== 0) return false;
+      var rest = seg.slice(n.length + 1).trim();
+      var m = rest.match(/^(\d+)(?:\s|$)/);
+      return Boolean(m && Number(m[1]) >= 2 && Number(m[1]) < 1900);
+    });
+  });
+}
+
 function matchEpisodeCandidate(r, meta, s, e, soft, opts) {
   if (!r || isNoiseSeriesTitle(r.title)) return false;
   var dur = r.duration || 0;
@@ -1497,6 +1509,7 @@ function matchEpisodeCandidate(r, meta, s, e, soft, opts) {
   });
 
   var epOk = false;
+  var isAbsMatch = false;
   if (isCont) {
     epOk = info.episode === e;
   } else if (info.episode === e && (info.hasSeason ? info.season === s : s === 1)) {
@@ -1507,14 +1520,15 @@ function matchEpisodeCandidate(r, meta, s, e, soft, opts) {
         return seg === (n + ' ' + s) || seg.indexOf(n + ' ' + s + ' ') === 0;
       });
     });
-  } else if (s > 1 && absEp > 0 && absEp !== e && info.episode === absEp && (!info.hasSeason || info.season === 1)) {
+  } else if (s > 1 && absEp > 0 && absEp !== e && info.episode === absEp && (!info.hasSeason || info.season === 1) && !hasEmbeddedSeasonNum(segs, tv.normTargets)) {
     epOk = true;
+    isAbsMatch = true;
   }
   if (!epOk) return false;
 
   if (!soft) {
     return tv.normTargets.some(function (n) {
-      return segs.some(function (seg) { return segmentMatchesTarget(seg, n, s); });
+      return segs.some(function (seg) { return segmentMatchesTarget(seg, n, isAbsMatch ? 1 : s); });
     });
   }
 
@@ -1578,11 +1592,19 @@ function searchCineEpisodeHits(meta, s, e, opts) {
       });
     }
     var wantDub = (dubMap()[movieBase(meta.title)] || readPref('tr_dub') || '');
+    function getMatchTier(r) {
+      if (isCont) return 0;
+      var inf = parseSeriesInfo(r && r.title);
+      if (!inf) return 2;
+      return inf.episode === e ? 0 : 1;
+    }
     hits.sort(function (a, b) {
       var da = a.duration || 0, db = b.duration || 0;
       var durOkA = (da >= 600 && da <= 3900) ? 0 : 1;
       var durOkB = (db >= 600 && db <= 3900) ? 0 : 1;
       if (durOkA !== durOkB) return durOkA - durOkB;
+      var ta = getMatchTier(a), tb = getMatchTier(b);
+      if (ta !== tb) return ta - tb;
       var duba = detectDub(a), dubb = detectDub(b);
       var wa = wantDub && duba === wantDub ? 0 : (duba === 'Озвучка не указана' ? 2 : 1);
       var wb = wantDub && dubb === wantDub ? 0 : (dubb === 'Озвучка не указана' ? 2 : 1);

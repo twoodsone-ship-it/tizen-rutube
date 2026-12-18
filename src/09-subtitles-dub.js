@@ -209,8 +209,15 @@ function openVoiceMenu() {
     var e = (cineTitlePage.focusArea === 'episodes' && eps[cineTitlePage.epIdx])
       ? eps[cineTitlePage.epIdx].episode_number
       : ((prog && prog.s === s && prog.e) ? prog.e : firstEpNum);
+    var epObj = null;
+    eps.forEach(function (x) { if (x && x.episode_number === e) epObj = x; });
+    var epOpts = {
+      continuous: Boolean(cineTitlePage.continuous),
+      absEp: (epObj && epObj.absEp) || 0,
+      runtime: (epObj && epObj.runtime) ? epObj.runtime * 60 : 0
+    };
     showToast('Ищу доступные озвучки для S' + s + '·E' + e + '...');
-    searchCineEpisodeHits(m, s, e).then(function (hits) {
+    searchCineEpisodeHits(m, s, e, epOpts).then(function (hits) {
       if (vReq !== state.voiceReq || state.focusZone !== 'cine' || getCineTop() !== cineTitlePage) return;
       if (!hits.length) {
         showToast('На RuTube озвучек для S' + s + '·E' + e + ' не нашлось');
@@ -238,7 +245,9 @@ function openVoiceMenu() {
               e: e,
               seasons: cineTitlePage.seasons || [],
               epCount: epMax(eps),
-              videoId: v.id
+              videoId: v.id,
+              continuous: epOpts.continuous,
+              absEp: epOpts.absEp
             };
             state.episodes = [];
             playVideo(v, { cine: true });
